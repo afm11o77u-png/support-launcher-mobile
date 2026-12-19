@@ -186,4 +186,33 @@ class LandscapeModeEvaluatorTest {
         assertFalse(state.showOverlayControls)
         assertFalse(state.showMenuButton)
     }
+
+    @Test
+    fun miniPlayerKeepsChromeVisibleAndAppliesWebVideoFitInPortraitAndLandscape() {
+        val portrait = LandscapeModeEvaluator.evaluate(
+            isLandscape = false,
+            isYoutubeTab = true,
+            isCustomViewFullscreen = false,
+            isMenuTemporarilyShown = false,
+            isMiniPlayer = true,
+        )
+        assertFalse(portrait.isImmersiveSystemBars)
+        assertFalse(portrait.hideChromeBars)
+        assertTrue(portrait.applyWebVideoFit)
+        assertFalse(portrait.showOverlayControls)
+        assertFalse(portrait.showMenuButton)
+
+        val landscape = LandscapeModeEvaluator.evaluate(
+            isLandscape = true,
+            isYoutubeTab = true,
+            isCustomViewFullscreen = false,
+            isMenuTemporarilyShown = false,
+            isMiniPlayer = true,
+        )
+        assertFalse(landscape.isImmersiveSystemBars)
+        assertFalse(landscape.hideChromeBars)
+        assertTrue(landscape.applyWebVideoFit)
+        assertFalse(landscape.showOverlayControls)
+        assertFalse(landscape.showMenuButton)
+    }
 }

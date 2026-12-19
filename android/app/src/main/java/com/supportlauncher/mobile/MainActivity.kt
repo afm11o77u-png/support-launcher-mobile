@@ -19,6 +19,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Rational
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -63,6 +64,7 @@ import com.supportlauncher.mobile.update.UpdateCheckResult
 import com.supportlauncher.mobile.youtube.BackgroundPlaybackEvaluator
 import com.supportlauncher.mobile.youtube.LandscapeModeEvaluator
 import com.supportlauncher.mobile.youtube.MediaPlaybackService
+import com.supportlauncher.mobile.youtube.MiniPlayerEvaluator
 import com.supportlauncher.mobile.youtube.PictureInPictureEvaluator
 import com.supportlauncher.mobile.youtube.YouTubeJsObserver
 import kotlinx.coroutines.Dispatchers
@@ -115,6 +117,8 @@ class MainActivity : AppCompatActivity() {
     private var lastServiceTitle: String = ""
     private var hasRequestedNotificationPermission: Boolean = false
     private var wasInPipMode: Boolean = false
+    private var isMiniPlayer: Boolean = false
+    private var lastBrowseUrl: String = DEFAULT_YOUTUBE_URL
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != ACTION_PIP_TOGGLE_PLAY) return
@@ -127,6 +131,9 @@ class MainActivity : AppCompatActivity() {
             }
             binding.youtubeWebView.evaluateJavascript(script, null)
             currentPaused = nextPaused
+            if (isMiniPlayer) {
+                updateMiniPlayerPlayPauseIcon()
+            }
             updateKeepScreenOn()
             updateBackgroundPlaybackState()
             updatePictureInPictureParams()
@@ -170,6 +177,7 @@ class MainActivity : AppCompatActivity() {
         updater = AppUpdater(httpClient)
 
         setupYoutubeWebView()
+        setupYoutubeBrowseWebView()
         setupAppWebView()
         setupUiListeners()
         setupBackNavigation()
@@ -181,6 +189,9 @@ class MainActivity : AppCompatActivity() {
                 if (!isDestroyed && !isFinishing) {
                     binding.youtubeWebView.evaluateJavascript(YouTubeJsObserver.pauseScript(), null)
                     currentPaused = true
+                    if (isMiniPlayer) {
+                        updateMiniPlayerPlayPauseIcon()
+                    }
                     updateKeepScreenOn()
                     updateBackgroundPlaybackState()
                     updatePictureInPictureParams()
@@ -240,6 +251,16 @@ class MainActivity : AppCompatActivity() {
             binding.landscapeOverlayControls.visibility = View.GONE
             binding.resumePopupCard.visibility = View.GONE
             binding.mainLayout.setPadding(0, 0, 0, 0)
+            if (isMiniPlayer) {
+                binding.youtubeBrowseWebView.visibility = View.GONE
+                binding.miniPlayerControls.visibility = View.GONE
+                applyPlayerHostLayout(mini = false)
+            }
+        } else if (isMiniPlayer) {
+            binding.youtubeBrowseWebView.visibility = View.VISIBLE
+            binding.miniPlayerControls.visibility = View.VISIBLE
+            applyPlayerHostLayout(mini = true)
+            updateMiniPlayerPlayPauseIcon()
         }
         updateLandscapeViewingMode()
         binding.youtubeWebView.post {
@@ -324,8 +345,14 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
 
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                recordBrowseUrlIfApplicable(url)
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                recordBrowseUrlIfApplicable(url)
                 view?.evaluateJavascript(
                     YouTubeJsObserver.backgroundPlaybackScript(prefs.backgroundPlaybackEnabled),
                     null,
@@ -379,7 +406,59 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        wv.loadUrl("https://m.youtube.com/")
+        wv.loadUrl(DEFAULT_YOUTUBE_URL)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupYoutubeBrowseWebView() {
+        val wv = binding.youtubeBrowseWebView
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        }
+
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val url = request?.url?.toString().orEmpty()
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    if (YouTubeUrlParser.isYouTubeHost(url)) {
+                        if (YouTubeUrlParser.extractVideoId(url) != null) {
+                            openVideoFromMiniPlayerOrBrowse(url)
+                            return true
+                        }
+                        return false
+                    }
+                    if (url.contains("accounts.google.") || url.contains("consent.youtube.")) {
+                        return false
+                    }
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                    return true
+                }
+                return true
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                val target = url.orEmpty()
+                if (target.isBlank() || !YouTubeUrlParser.isYouTubeHost(target)) return
+                if (YouTubeUrlParser.extractVideoId(target) != null) {
+                    if (isMiniPlayer) {
+                        if (view?.canGoBack() == true) {
+                            view.goBack()
+                        }
+                        openVideoFromMiniPlayerOrBrowse(target)
+                    }
+                } else {
+                    lastBrowseUrl = target
+                }
+            }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -420,6 +499,16 @@ class MainActivity : AppCompatActivity() {
         binding.btnShortcuts.setOnClickListener { showShortcutsDialog() }
         binding.btnYoutubeSync.setOnClickListener { syncAll(silent = false) }
         binding.btnWebSync.setOnClickListener { syncAll(silent = false) }
+
+        binding.miniPlayerControls.setOnClickListener {
+            exitMiniPlayer()
+        }
+        binding.btnMiniPlayerClose.setOnClickListener {
+            closeMiniPlayer()
+        }
+        binding.btnMiniPlayerPlayPause.setOnClickListener {
+            toggleMiniPlayerPlayPause()
+        }
 
         binding.btnLandscapeLock.setOnClickListener {
             isOrientationLocked = !isOrientationLocked
@@ -542,9 +631,30 @@ class MainActivity : AppCompatActivity() {
                         binding.youtubeWebView.webChromeClient?.onHideCustomView()
                         return
                     }
-                    if (activeTabId == R.id.nav_youtube && binding.youtubeWebView.canGoBack()) {
-                        binding.youtubeWebView.goBack()
-                        return
+                    if (activeTabId == R.id.nav_youtube) {
+                        if (isMiniPlayer) {
+                            if (binding.youtubeBrowseWebView.canGoBack()) {
+                                binding.youtubeBrowseWebView.goBack()
+                                return
+                            }
+                        } else {
+                            val shouldEnterMini = MiniPlayerEvaluator.shouldEnterMiniPlayer(
+                                isYoutubeTab = true,
+                                isFullscreen = customView != null,
+                                isInPip = isInPictureInPictureMode,
+                                isMiniPlayer = isMiniPlayer,
+                                hasVideo = currentVideoId.isNotBlank(),
+                                isPaused = currentPaused,
+                            )
+                            if (shouldEnterMini) {
+                                enterMiniPlayer()
+                                return
+                            }
+                            if (binding.youtubeWebView.canGoBack()) {
+                                binding.youtubeWebView.goBack()
+                                return
+                            }
+                        }
                     }
                     if ((activeTabId == R.id.nav_notes || activeTabId == R.id.nav_guides) && binding.appWebView.canGoBack()) {
                         binding.appWebView.goBack()
@@ -677,7 +787,7 @@ class MainActivity : AppCompatActivity() {
         val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val isYoutubeTab = activeTabId == R.id.nav_youtube
         val isCustomView = customView != null
-        if (!isLandscape || !isYoutubeTab || isCustomView) {
+        if (!isLandscape || !isYoutubeTab || isCustomView || isMiniPlayer) {
             isLandscapeMenuVisible = false
         }
 
@@ -687,6 +797,7 @@ class MainActivity : AppCompatActivity() {
             isCustomViewFullscreen = isCustomView,
             isMenuTemporarilyShown = isLandscapeMenuVisible,
             isInPictureInPictureMode = isInPictureInPictureMode,
+            isMiniPlayer = isMiniPlayer,
         )
 
         isImmersiveModeActive = state.isImmersiveSystemBars
@@ -841,6 +952,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resumeVideoInWebView(state: PlaybackState) {
+        if (isMiniPlayer) {
+            exitMiniPlayer()
+        }
         pendingResumeSeek = state
         if (currentVideoId == state.videoId) {
             binding.youtubeWebView.evaluateJavascript(
@@ -860,6 +974,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
         ShortcutSheetDialog(this, book) { url ->
+            if (isMiniPlayer) {
+                exitMiniPlayer()
+            }
             binding.youtubeWebView.loadUrl(url)
         }.show()
     }
@@ -1006,7 +1123,7 @@ class MainActivity : AppCompatActivity() {
         pendingResumeCandidate = remote
         binding.tvResumeTitle.text = remote.title.ifBlank { remote.videoId }
         binding.tvResumePosition.text = "${YouTubeUrlParser.formatPosition(remote.positionSeconds)} ・ タップして再生"
-        binding.resumePopupCard.visibility = View.VISIBLE
+        binding.resumePopupCard.visibility = if (isMiniPlayer || isInPictureInPictureMode) View.GONE else View.VISIBLE
     }
 
     private fun setSyncStatus(text: String) {
@@ -1099,6 +1216,10 @@ class MainActivity : AppCompatActivity() {
                 currentPositionSeconds = positionSeconds
                 currentPaused = paused
                 currentUrl = url
+                recordBrowseUrlIfApplicable(url)
+                if (isMiniPlayer) {
+                    updateMiniPlayerPlayPauseIcon()
+                }
                 updateKeepScreenOn()
                 updateBackgroundPlaybackState()
                 updatePictureInPictureParams()
@@ -1221,7 +1342,136 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun recordBrowseUrlIfApplicable(url: String?) {
+        val target = url?.trim().orEmpty()
+        if (target.isEmpty()) return
+        if (YouTubeUrlParser.isYouTubeHost(target) && YouTubeUrlParser.extractVideoId(target) == null) {
+            lastBrowseUrl = target
+        }
+    }
+
+    private fun enterMiniPlayer() {
+        if (isMiniPlayer) return
+        isMiniPlayer = true
+        applyPlayerHostLayout(mini = true)
+        binding.miniPlayerControls.visibility = View.VISIBLE
+        updateMiniPlayerPlayPauseIcon()
+        binding.resumePopupCard.visibility = View.GONE
+
+        binding.youtubeBrowseWebView.visibility = View.VISIBLE
+        val targetUrl = lastBrowseUrl.ifBlank { DEFAULT_YOUTUBE_URL }
+        val currentBrowseUrl = binding.youtubeBrowseWebView.url
+        if (currentBrowseUrl.isNullOrBlank() || currentBrowseUrl != targetUrl) {
+            binding.youtubeBrowseWebView.loadUrl(targetUrl)
+        }
+
+        updateLandscapeViewingMode()
+        binding.youtubeWebView.post {
+            if (!isDestroyed && !isFinishing) {
+                binding.youtubeWebView.evaluateJavascript(
+                    YouTubeJsObserver.landscapeFitScript(lastAppliedWebVideoFit),
+                    null,
+                )
+            }
+        }
+    }
+
+    private fun exitMiniPlayer() {
+        if (!isMiniPlayer) return
+        isMiniPlayer = false
+        binding.youtubeBrowseWebView.visibility = View.GONE
+        binding.miniPlayerControls.visibility = View.GONE
+        applyPlayerHostLayout(mini = false)
+        binding.resumePopupCard.visibility = if (pendingResumeCandidate != null && !isInPictureInPictureMode) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
+        updateLandscapeViewingMode()
+        binding.youtubeWebView.post {
+            if (!isDestroyed && !isFinishing) {
+                binding.youtubeWebView.evaluateJavascript(
+                    YouTubeJsObserver.landscapeFitScript(lastAppliedWebVideoFit),
+                    null,
+                )
+            }
+        }
+    }
+
+    private fun closeMiniPlayer() {
+        if (!isMiniPlayer) return
+        val browseUrl = binding.youtubeBrowseWebView.url
+            ?.takeIf { YouTubeUrlParser.isYouTubeHost(it) && YouTubeUrlParser.extractVideoId(it) == null }
+            ?: lastBrowseUrl.ifBlank { DEFAULT_YOUTUBE_URL }
+        binding.youtubeWebView.evaluateJavascript(YouTubeJsObserver.pauseScript(), null)
+        currentPaused = true
+        exitMiniPlayer()
+        binding.youtubeWebView.loadUrl(browseUrl)
+        updateKeepScreenOn()
+        updateBackgroundPlaybackState()
+        updatePictureInPictureParams()
+    }
+
+    private fun openVideoFromMiniPlayerOrBrowse(url: String) {
+        if (isMiniPlayer) {
+            exitMiniPlayer()
+        }
+        binding.youtubeWebView.loadUrl(url)
+    }
+
+    private fun toggleMiniPlayerPlayPause() {
+        val nextPaused = !currentPaused
+        val script = if (nextPaused) {
+            YouTubeJsObserver.pauseScript()
+        } else {
+            YouTubeJsObserver.playScript()
+        }
+        binding.youtubeWebView.evaluateJavascript(script, null)
+        currentPaused = nextPaused
+        updateMiniPlayerPlayPauseIcon()
+        updateKeepScreenOn()
+        updateBackgroundPlaybackState()
+        updatePictureInPictureParams()
+    }
+
+    private fun updateMiniPlayerPlayPauseIcon() {
+        val iconRes = if (currentPaused) {
+            android.R.drawable.ic_media_play
+        } else {
+            android.R.drawable.ic_media_pause
+        }
+        binding.btnMiniPlayerPlayPause.setImageResource(iconRes)
+    }
+
+    private fun applyPlayerHostLayout(mini: Boolean) {
+        val lp = binding.youtubePlayerHost.layoutParams as FrameLayout.LayoutParams
+        if (mini) {
+            lp.width = dpToPx(192f)
+            lp.height = dpToPx(108f)
+            lp.gravity = Gravity.BOTTOM or Gravity.END
+            val margin = dpToPx(12f)
+            lp.setMargins(margin, margin, margin, margin)
+            binding.youtubePlayerHost.radius = dpToPx(12f).toFloat()
+            binding.youtubePlayerHost.strokeWidth = dpToPx(1.5f)
+            binding.youtubePlayerHost.cardElevation = dpToPx(8f).toFloat()
+        } else {
+            lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+            lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+            lp.gravity = Gravity.NO_GRAVITY
+            lp.setMargins(0, 0, 0, 0)
+            binding.youtubePlayerHost.radius = 0f
+            binding.youtubePlayerHost.strokeWidth = 0
+            binding.youtubePlayerHost.cardElevation = 0f
+        }
+        binding.youtubePlayerHost.layoutParams = lp
+    }
+
+    private fun dpToPx(dp: Float): Int {
+        return (dp * resources.displayMetrics.density).toInt()
+    }
+
     companion object {
+        private const val DEFAULT_YOUTUBE_URL = "https://m.youtube.com/"
         private const val ACTION_PIP_TOGGLE_PLAY = "com.supportlauncher.mobile.ACTION_PIP_TOGGLE_PLAY"
         private const val REQUEST_CODE_PIP_TOGGLE = 1001
     }

@@ -15,11 +15,21 @@ object LandscapeModeEvaluator {
         isCustomViewFullscreen: Boolean,
         isMenuTemporarilyShown: Boolean,
         isInPictureInPictureMode: Boolean = false,
+        isMiniPlayer: Boolean = false,
     ): LandscapeUiState {
         if (isInPictureInPictureMode) {
             return LandscapeUiState(
                 isImmersiveSystemBars = true,
                 hideChromeBars = true,
+                applyWebVideoFit = !isCustomViewFullscreen,
+                showOverlayControls = false,
+                showMenuButton = false,
+            )
+        }
+        if (isMiniPlayer) {
+            return LandscapeUiState(
+                isImmersiveSystemBars = false,
+                hideChromeBars = false,
                 applyWebVideoFit = !isCustomViewFullscreen,
                 showOverlayControls = false,
                 showMenuButton = false,

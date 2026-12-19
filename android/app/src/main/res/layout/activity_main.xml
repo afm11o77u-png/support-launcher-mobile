@@ -74,11 +74,67 @@
                             android:textSize="12sp" />
                     </LinearLayout>
 
-                    <com.supportlauncher.mobile.youtube.BackgroundAudioWebView
-                        android:id="@+id/youtubeWebView"
+                    <FrameLayout
+                        android:id="@+id/youtubeContentArea"
                         android:layout_width="match_parent"
                         android:layout_height="0dp"
-                        android:layout_weight="1" />
+                        android:layout_weight="1">
+
+                        <WebView
+                            android:id="@+id/youtubeBrowseWebView"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:visibility="gone" />
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/youtubePlayerHost"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            app:cardBackgroundColor="#000000"
+                            app:cardCornerRadius="0dp"
+                            app:cardElevation="0dp"
+                            app:strokeColor="@color/brand_teal_light"
+                            app:strokeWidth="0dp">
+
+                            <com.supportlauncher.mobile.youtube.BackgroundAudioWebView
+                                android:id="@+id/youtubeWebView"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent" />
+
+                            <FrameLayout
+                                android:id="@+id/miniPlayerControls"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:visibility="gone">
+
+                                <TextView
+                                    android:id="@+id/btnMiniPlayerClose"
+                                    android:layout_width="28dp"
+                                    android:layout_height="28dp"
+                                    android:layout_gravity="top|end"
+                                    android:layout_margin="4dp"
+                                    android:background="#AA000000"
+                                    android:gravity="center"
+                                    android:text="✕"
+                                    android:textColor="@color/text_primary"
+                                    android:textSize="13sp" />
+
+                                <ImageButton
+                                    android:id="@+id/btnMiniPlayerPlayPause"
+                                    android:layout_width="32dp"
+                                    android:layout_height="32dp"
+                                    android:layout_gravity="bottom|start"
+                                    android:layout_margin="4dp"
+                                    android:background="#AA000000"
+                                    android:contentDescription="再生または一時停止"
+                                    android:padding="4dp"
+                                    android:src="@android:drawable/ic_media_pause"
+                                    android:tint="@color/text_primary" />
+                            </FrameLayout>
+                        </com.google.android.material.card.MaterialCardView>
+                    </FrameLayout>
                 </LinearLayout>
 
                 <!-- Floating Resume Popup (Bottom Right) -->
