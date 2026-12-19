@@ -40,4 +40,13 @@ object LandscapeModeEvaluator {
             showMenuButton = showMenuButton,
         )
     }
+
+    fun shouldKeepScreenOn(
+        isYoutubeTab: Boolean,
+        hasVideo: Boolean,
+        isPaused: Boolean,
+        isActivityResumed: Boolean,
+    ): Boolean {
+        return isYoutubeTab && hasVideo && !isPaused && isActivityResumed
+    }
 }

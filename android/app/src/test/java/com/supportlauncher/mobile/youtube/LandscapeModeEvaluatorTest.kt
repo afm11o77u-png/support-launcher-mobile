@@ -94,4 +94,64 @@ class LandscapeModeEvaluatorTest {
         assertFalse(state.showOverlayControls)
         assertFalse(state.showMenuButton)
     }
+
+    @Test
+    fun keepScreenOnWhenPlayingYoutubeInResumedActivity() {
+        assertTrue(
+            LandscapeModeEvaluator.shouldKeepScreenOn(
+                isYoutubeTab = true,
+                hasVideo = true,
+                isPaused = false,
+                isActivityResumed = true,
+            )
+        )
+    }
+
+    @Test
+    fun allowSleepWhenPaused() {
+        assertFalse(
+            LandscapeModeEvaluator.shouldKeepScreenOn(
+                isYoutubeTab = true,
+                hasVideo = true,
+                isPaused = true,
+                isActivityResumed = true,
+            )
+        )
+    }
+
+    @Test
+    fun allowSleepWhenNoVideoLoaded() {
+        assertFalse(
+            LandscapeModeEvaluator.shouldKeepScreenOn(
+                isYoutubeTab = true,
+                hasVideo = false,
+                isPaused = false,
+                isActivityResumed = true,
+            )
+        )
+    }
+
+    @Test
+    fun allowSleepWhenNotOnYoutubeTab() {
+        assertFalse(
+            LandscapeModeEvaluator.shouldKeepScreenOn(
+                isYoutubeTab = false,
+                hasVideo = true,
+                isPaused = false,
+                isActivityResumed = true,
+            )
+        )
+    }
+
+    @Test
+    fun allowSleepWhenActivityNotResumed() {
+        assertFalse(
+            LandscapeModeEvaluator.shouldKeepScreenOn(
+                isYoutubeTab = true,
+                hasVideo = true,
+                isPaused = false,
+                isActivityResumed = false,
+            )
+        )
+    }
 }

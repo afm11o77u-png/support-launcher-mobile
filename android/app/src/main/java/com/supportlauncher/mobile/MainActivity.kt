@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -92,6 +93,7 @@ class MainActivity : AppCompatActivity() {
     private var isOrientationLocked: Boolean = false
     private var isLandscapeMenuVisible: Boolean = false
     private var isImmersiveModeActive: Boolean = false
+    private var isActivityResumed: Boolean = false
     private var lastAppliedWebVideoFit: Boolean = false
     private val overlayHandler = Handler(Looper.getMainLooper())
     private val dimOverlayRunnable = Runnable {
@@ -162,7 +164,15 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    override fun onResume() {
+        super.onResume()
+        isActivityResumed = true
+        updateKeepScreenOn()
+    }
+
     override fun onPause() {
+        isActivityResumed = false
+        updateKeepScreenOn()
         super.onPause()
         if (currentVideoId.isNotBlank()) {
             persistCurrentPlayback(forceUpload = true)
@@ -231,6 +241,7 @@ class MainActivity : AppCompatActivity() {
                 binding.fullscreenContainer.visibility = View.VISIBLE
                 binding.mainLayout.visibility = View.GONE
                 updateLandscapeViewingMode()
+                updateKeepScreenOn()
             }
 
             override fun onHideCustomView() {
@@ -241,6 +252,7 @@ class MainActivity : AppCompatActivity() {
                 customViewCallback?.onCustomViewHidden()
                 customViewCallback = null
                 updateLandscapeViewingMode()
+                updateKeepScreenOn()
             }
         }
 
@@ -426,6 +438,21 @@ class MainActivity : AppCompatActivity() {
             isLandscapeMenuVisible = false
         }
         updateLandscapeViewingMode()
+        updateKeepScreenOn()
+    }
+
+    private fun updateKeepScreenOn() {
+        val keepOn = LandscapeModeEvaluator.shouldKeepScreenOn(
+            isYoutubeTab = activeTabId == R.id.nav_youtube,
+            hasVideo = currentVideoId.isNotBlank() || customView != null,
+            isPaused = currentPaused,
+            isActivityResumed = isActivityResumed,
+        )
+        if (keepOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
     }
 
     private fun updateLandscapeViewingMode() {
@@ -845,6 +872,7 @@ class MainActivity : AppCompatActivity() {
                 currentPositionSeconds = positionSeconds
                 currentPaused = paused
                 currentUrl = url
+                updateKeepScreenOn()
 
                 if (videoId.isNotBlank() && (reason == "pause" || reason == "ended" || reason == "background")) {
                     persistCurrentPlayback(forceUpload = true)
