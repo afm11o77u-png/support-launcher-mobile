@@ -144,6 +144,14 @@ class MainActivity : AppCompatActivity() {
             isLandscapeMenuVisible = false
         }
         updateLandscapeViewingMode()
+        binding.youtubeWebView.post {
+            if (!isDestroyed && !isFinishing) {
+                binding.youtubeWebView.evaluateJavascript(
+                    YouTubeJsObserver.landscapeFitScript(lastAppliedWebVideoFit),
+                    null,
+                )
+            }
+        }
     }
 
     override fun onDestroy() {
