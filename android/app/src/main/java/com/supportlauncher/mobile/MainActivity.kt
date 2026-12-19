@@ -368,10 +368,22 @@ class MainActivity : AppCompatActivity() {
                         binding.etClientSecret.setText(config.clientSecret)
                         binding.etFolderName.setText(config.folderName)
                         applyAndSaveSettings(config.clientId, config.clientSecret, config.folderName)
-                        refreshSettingsUi()
-                        val msg = "QRコードから設定を読み込みました。「Google サインイン」を押してください。"
-                        binding.tvAuthStatus.text = msg
-                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        if (config.refreshToken.isNotEmpty()) {
+                            prefs.refreshToken = config.refreshToken
+                            prefs.accessToken = null
+                            prefs.tokenExpiresAtMs = 0L
+                            drive.invalidateCache()
+                            refreshSettingsUi()
+                            val msg = "QRコードからログイン情報を読み込みました。同期を開始します。"
+                            binding.tvAuthStatus.text = msg
+                            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                            syncAll(silent = false)
+                        } else {
+                            refreshSettingsUi()
+                            val msg = "QRコードから設定を読み込みました。「Google サインイン」を押してください。"
+                            binding.tvAuthStatus.text = msg
+                            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        }
                     }
                     is OAuthQrParseResult.Error -> {
                         binding.tvAuthStatus.text = result.message

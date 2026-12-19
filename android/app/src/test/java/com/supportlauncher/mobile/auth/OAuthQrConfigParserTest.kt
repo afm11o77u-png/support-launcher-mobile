@@ -18,6 +18,35 @@ class OAuthQrConfigParserTest {
         assertEquals("123.apps.googleusercontent.com", config.clientId)
         assertEquals("sec-abc", config.clientSecret)
         assertEquals("MySyncFolder", config.folderName)
+        assertEquals("", config.refreshToken)
+    }
+
+    @Test
+    fun parsesPayloadWithRefreshToken() {
+        val payload = """
+            {"type":"support-launcher-oauth","v":1,"clientId":"cid-1","clientSecret":"csec-1","folderName":"MySyncFolder","refreshToken":"  1//0g-refresh-token  "}
+        """.trimIndent()
+
+        val result = OAuthQrConfigParser.parse(payload)
+        assertTrue(result is OAuthQrParseResult.Success)
+        val config = (result as OAuthQrParseResult.Success).config
+        assertEquals("cid-1", config.clientId)
+        assertEquals("csec-1", config.clientSecret)
+        assertEquals("MySyncFolder", config.folderName)
+        assertEquals("1//0g-refresh-token", config.refreshToken)
+    }
+
+    @Test
+    fun returnsEmptyRefreshTokenWhenMissingOrBlankOrNull() {
+        val missingToken = """{"type":"support-launcher-oauth","v":1,"clientId":"cid","clientSecret":"csec"}"""
+        val blankToken = """{"type":"support-launcher-oauth","v":1,"clientId":"cid","clientSecret":"csec","refreshToken":"   "}"""
+        val nullToken = """{"type":"support-launcher-oauth","v":1,"clientId":"cid","clientSecret":"csec","refreshToken":null}"""
+
+        for (payload in listOf(missingToken, blankToken, nullToken)) {
+            val result = OAuthQrConfigParser.parse(payload)
+            assertTrue(result is OAuthQrParseResult.Success)
+            assertEquals("", (result as OAuthQrParseResult.Success).config.refreshToken)
+        }
     }
 
     @Test

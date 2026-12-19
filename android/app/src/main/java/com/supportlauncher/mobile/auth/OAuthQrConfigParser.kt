@@ -8,6 +8,7 @@ data class OAuthQrConfig(
     val clientId: String,
     val clientSecret: String,
     val folderName: String,
+    val refreshToken: String = "",
 )
 
 sealed class OAuthQrParseResult {
@@ -52,12 +53,14 @@ object OAuthQrConfigParser {
 
         val folderName = json.optNonNullString("folderName")
             .ifEmpty { SecurePrefs.DEFAULT_FOLDER }
+        val refreshToken = json.optNonNullString("refreshToken")
 
         return OAuthQrParseResult.Success(
             OAuthQrConfig(
                 clientId = clientId,
                 clientSecret = clientSecret,
                 folderName = folderName,
+                refreshToken = refreshToken,
             )
         )
     }
