@@ -56,7 +56,22 @@ object YouTubeJsObserver {
             }
           }
 
+          function syncPortraitGuard() {
+            var isPortrait = !window.__slmLandscapeMode;
+            document.documentElement.classList.toggle('slm-portrait-guard', isPortrait);
+            if (isPortrait && !document.getElementById('slm-portrait-guard-style')) {
+              var st = document.createElement('style');
+              st.id = 'slm-portrait-guard-style';
+              st.textContent = 'html.slm-portrait-guard .fullscreen-icon, html.slm-portrait-guard .ytp-fullscreen-button, html.slm-portrait-guard button[aria-label*="全画面"], html.slm-portrait-guard button[aria-label*="Full screen"] { display: none !important; }';
+              (document.head || document.documentElement).appendChild(st);
+            }
+            if (isPortrait && document.fullscreenElement && document.exitFullscreen) {
+              try { document.exitFullscreen().catch(function(){}); } catch (e) {}
+            }
+          }
+
           function updateLandscapeVideoClass() {
+            syncPortraitGuard();
             var video = document.querySelector('video');
             var active = Boolean(window.__slmLandscapeMode && extractVideoId(location.href) && video);
             document.documentElement.classList.toggle('slm-landscape-video', active);
@@ -91,6 +106,7 @@ object YouTubeJsObserver {
           document.addEventListener('visibilitychange', function() {
             if (document.visibilityState === 'hidden') report('background');
           });
+          document.addEventListener('fullscreenchange', syncPortraitGuard);
 
           setInterval(function() {
             hookVideo();
@@ -125,6 +141,16 @@ object YouTubeJsObserver {
                 (function() {
                   window.__slmLandscapeMode = false;
                   document.documentElement.classList.remove('slm-landscape-video');
+                  document.documentElement.classList.add('slm-portrait-guard');
+                  if (!document.getElementById('slm-portrait-guard-style')) {
+                    var st = document.createElement('style');
+                    st.id = 'slm-portrait-guard-style';
+                    st.textContent = 'html.slm-portrait-guard .fullscreen-icon, html.slm-portrait-guard .ytp-fullscreen-button, html.slm-portrait-guard button[aria-label*="全画面"], html.slm-portrait-guard button[aria-label*="Full screen"] { display: none !important; }';
+                    (document.head || document.documentElement).appendChild(st);
+                  }
+                  if (document.fullscreenElement && document.exitFullscreen) {
+                    try { document.exitFullscreen().catch(function(){}); } catch (e) {}
+                  }
                   var style = document.getElementById('slm-landscape-fit-style');
                   if (style && style.parentNode) style.parentNode.removeChild(style);
                   window.dispatchEvent(new Event('resize'));
@@ -134,6 +160,7 @@ object YouTubeJsObserver {
         return """
             (function() {
               window.__slmLandscapeMode = true;
+              document.documentElement.classList.remove('slm-portrait-guard');
               var css = [
                 'html, body { overflow-x: hidden !important; }',
                 'html.slm-landscape-video, html.slm-landscape-video body { overflow: hidden !important; background: #000 !important; margin: 0 !important; padding: 0 !important; }',

@@ -15,7 +15,17 @@ object LandscapeModeEvaluator {
         isCustomViewFullscreen: Boolean,
         isMenuTemporarilyShown: Boolean,
     ): LandscapeUiState {
-        val inLandscapeYoutube = isLandscape && isYoutubeTab
+        if (!isLandscape) {
+            return LandscapeUiState(
+                isImmersiveSystemBars = false,
+                hideChromeBars = false,
+                applyWebVideoFit = false,
+                showOverlayControls = false,
+                showMenuButton = false,
+            )
+        }
+
+        val inLandscapeYoutube = isYoutubeTab
         val isImmersiveSystemBars = isCustomViewFullscreen || inLandscapeYoutube
         val hideChromeBars = isCustomViewFullscreen || (inLandscapeYoutube && !isMenuTemporarilyShown)
         val applyWebVideoFit = !isCustomViewFullscreen && inLandscapeYoutube && !isMenuTemporarilyShown

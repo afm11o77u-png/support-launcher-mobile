@@ -79,4 +79,19 @@ class LandscapeModeEvaluatorTest {
         assertTrue(state.showOverlayControls)
         assertFalse(state.showMenuButton)
     }
+
+    @Test
+    fun portraitIgnoresCustomViewFullscreenAndShowsNormalChrome() {
+        val state = LandscapeModeEvaluator.evaluate(
+            isLandscape = false,
+            isYoutubeTab = true,
+            isCustomViewFullscreen = true,
+            isMenuTemporarilyShown = false,
+        )
+        assertFalse(state.isImmersiveSystemBars)
+        assertFalse(state.hideChromeBars)
+        assertFalse(state.applyWebVideoFit)
+        assertFalse(state.showOverlayControls)
+        assertFalse(state.showMenuButton)
+    }
 }

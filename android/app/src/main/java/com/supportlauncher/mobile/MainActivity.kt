@@ -142,6 +142,9 @@ class MainActivity : AppCompatActivity() {
         super.onConfigurationChanged(newConfig)
         if (newConfig.orientation != Configuration.ORIENTATION_LANDSCAPE) {
             isLandscapeMenuVisible = false
+            if (customView != null) {
+                binding.youtubeWebView.webChromeClient?.onHideCustomView()
+            }
         }
         updateLandscapeViewingMode()
         binding.youtubeWebView.post {
@@ -212,7 +215,7 @@ class MainActivity : AppCompatActivity() {
 
         wv.webChromeClient = object : WebChromeClient() {
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                if (customView != null) {
+                if (resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE || customView != null) {
                     callback?.onCustomViewHidden()
                     return
                 }
