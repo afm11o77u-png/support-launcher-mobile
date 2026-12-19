@@ -12,6 +12,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -37,7 +38,7 @@ class GoogleLoopbackOAuth(
         val codeChallenge = sha256Base64Url(codeVerifier)
         val expectedState = randomBase64Url(24)
 
-        val serverSocket = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
         serverSocket.soTimeout = 180_000
         val port = serverSocket.localPort
         val redirectUri = "http://127.0.0.1:$port"
@@ -90,42 +91,8 @@ class GoogleLoopbackOAuth(
         refreshAccessToken(clientId, clientSecret, refresh)
     }
 
-    private fun waitForAuthCode(serverSocket: ServerSocket, expectedState: String): String {
-        while (true) {
-            val socket = try {
-                serverSocket.accept()
-            } catch (_: SocketTimeoutException) {
-                throw OAuthException("Google サインインがタイムアウトしました。もう一度お試しください。")
-            }
-            socket.use { client ->
-                val reader = BufferedReader(InputStreamReader(client.getInputStream(), Charsets.UTF_8))
-                val requestLine = reader.readLine().orEmpty()
-                val path = requestLine.split(' ').getOrNull(1).orEmpty()
-                if (path.startsWith("/favicon.ico")) {
-                    writeHttpResponse(client.getOutputStream(), 404, "Not Found")
-                    return@use
-                }
-                val query = path.substringAfter('?', "")
-                val params = parseQuery(query)
-                val error = params["error"]
-                if (!error.isNullOrBlank()) {
-                    writeHtmlResponse(client.getOutputStream(), "認証がキャンセルされました（$error）。アプリに戻ってください。")
-                    throw OAuthException("Google サインインがキャンセルまたは拒否されました: $error")
-                }
-                val state = params["state"]
-                val code = params["code"]
-                if (state != expectedState || code.isNullOrBlank()) {
-                    writeHtmlResponse(client.getOutputStream(), "認証パラメータが不正です。アプリに戻ってやり直してください。")
-                    throw OAuthException("認証レスポンスの検証に失敗しました。")
-                }
-                writeHtmlResponse(
-                    client.getOutputStream(),
-                    "Google ドライブとの連携が完了しました。このタブを閉じてアプリに戻ってください。",
-                )
-                return code
-            }
-        }
-    }
+    private fun waitForAuthCode(serverSocket: ServerSocket, expectedState: String): String =
+        Companion.waitForAuthCode(serverSocket, expectedState)
 
     private fun exchangeCodeForTokens(
         clientId: String,
@@ -193,40 +160,6 @@ class GoogleLoopbackOAuth(
         }
     }
 
-    private fun writeHttpResponse(out: java.io.OutputStream, status: Int, text: String) {
-        val payload = "HTTP/1.1 $status OK\r\nContent-Type: text/plain; charset=UTF-8\r\nConnection: close\r\n\r\n$text"
-        out.write(payload.toByteArray(Charsets.UTF_8))
-        out.flush()
-    }
-
-    private fun writeHtmlResponse(out: java.io.OutputStream, message: String) {
-        val html = """
-            <!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-            <title>サポートランチャー</title>
-            <style>body{font-family:sans-serif;background:#0e1412;color:#f0fdfa;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;}
-            .card{background:#16201d;border:1px solid #293b35;border-radius:14px;padding:24px;max-width:420px;line-height:1.6;}</style>
-            </head><body><div class="card"><h2>サポートランチャー</h2><p>$message</p></div></body></html>
-        """.trimIndent()
-        val bytes = html.toByteArray(Charsets.UTF_8)
-        val header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
-        out.write(header.toByteArray(Charsets.UTF_8))
-        out.write(bytes)
-        out.flush()
-    }
-
-    private fun parseQuery(query: String): Map<String, String> {
-        if (query.isBlank()) return emptyMap()
-        val map = linkedMapOf<String, String>()
-        for (pair in query.split('&')) {
-            val idx = pair.indexOf('=')
-            if (idx <= 0) continue
-            val k = URLDecoder.decode(pair.substring(0, idx), Charsets.UTF_8)
-            val v = URLDecoder.decode(pair.substring(idx + 1), Charsets.UTF_8)
-            map[k] = v
-        }
-        return map
-    }
-
     private fun randomBase64Url(numBytes: Int): String {
         val bytes = ByteArray(numBytes)
         SecureRandom().nextBytes(bytes)
@@ -240,5 +173,127 @@ class GoogleLoopbackOAuth(
 
     companion object {
         const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+        private const val CLIENT_READ_TIMEOUT_MS = 5_000
+
+        internal fun waitForAuthCode(
+            serverSocket: ServerSocket,
+            expectedState: String,
+            clientReadTimeoutMs: Int = CLIENT_READ_TIMEOUT_MS,
+        ): String {
+            while (true) {
+                val socket = try {
+                    serverSocket.accept()
+                } catch (_: SocketTimeoutException) {
+                    throw OAuthException("Google サインインがタイムアウトしました。もう一度お試しください。")
+                }
+                try {
+                    socket.use { client ->
+                        client.soTimeout = clientReadTimeoutMs
+                        val reader = BufferedReader(InputStreamReader(client.getInputStream(), Charsets.UTF_8))
+                        val requestLine = reader.readLine().orEmpty()
+                        if (requestLine.isBlank()) {
+                            runCatching {
+                                writeHttpResponse(client.getOutputStream(), 204, "No Content")
+                                client.shutdownOutput()
+                            }
+                            return@use
+                        }
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+
+                        val path = requestLine.split(' ').getOrNull(1).orEmpty()
+                        val query = path.substringAfter('?', "")
+                        val params = parseQuery(query)
+                        val error = params["error"]
+                        val code = params["code"]
+
+                        if (error.isNullOrBlank() && code.isNullOrBlank()) {
+                            writeHttpResponse(client.getOutputStream(), 204, "No Content")
+                            runCatching { client.shutdownOutput() }
+                            return@use
+                        }
+                        if (!error.isNullOrBlank()) {
+                            writeHtmlResponse(
+                                client.getOutputStream(),
+                                "認証がキャンセルされました（$error）。アプリに戻ってください。",
+                            )
+                            runCatching { client.shutdownOutput() }
+                            throw OAuthException("Google サインインがキャンセルまたは拒否されました: $error")
+                        }
+                        val state = params["state"]
+                        if (state != expectedState || code.isNullOrBlank()) {
+                            writeHtmlResponse(
+                                client.getOutputStream(),
+                                "認証パラメータが不正です。アプリに戻ってやり直してください。",
+                            )
+                            runCatching { client.shutdownOutput() }
+                            throw OAuthException("認証レスポンスの検証に失敗しました。")
+                        }
+                        writeHtmlResponse(
+                            client.getOutputStream(),
+                            "連携が完了しました。左上の × で閉じてアプリに戻ってください。",
+                        )
+                        runCatching { client.shutdownOutput() }
+                        return code
+                    }
+                } catch (_: SocketTimeoutException) {
+                    // Ignore stalled/preconnect client connections and keep waiting.
+                } catch (_: IOException) {
+                    // Ignore broken client connections and keep waiting.
+                }
+            }
+        }
+
+        private fun writeHttpResponse(
+            out: java.io.OutputStream,
+            status: Int,
+            reason: String,
+            text: String = "",
+        ) {
+            val bodyBytes = text.toByteArray(Charsets.UTF_8)
+            val header = buildString {
+                append("HTTP/1.1 $status $reason\r\n")
+                if (bodyBytes.isNotEmpty()) {
+                    append("Content-Type: text/plain; charset=UTF-8\r\n")
+                }
+                append("Content-Length: ${bodyBytes.size}\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            out.write(header.toByteArray(Charsets.UTF_8))
+            if (bodyBytes.isNotEmpty()) {
+                out.write(bodyBytes)
+            }
+            out.flush()
+        }
+
+        private fun writeHtmlResponse(out: java.io.OutputStream, message: String) {
+            val html = """
+                <!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+                <title>サポートランチャー</title>
+                <style>body{font-family:sans-serif;background:#0e1412;color:#f0fdfa;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;}
+                .card{background:#16201d;border:1px solid #293b35;border-radius:14px;padding:24px;max-width:420px;line-height:1.6;}</style>
+                </head><body><div class="card"><h2>サポートランチャー</h2><p>$message</p></div></body></html>
+            """.trimIndent()
+            val bytes = html.toByteArray(Charsets.UTF_8)
+            val header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+            out.write(header.toByteArray(Charsets.UTF_8))
+            out.write(bytes)
+            out.flush()
+        }
+
+        private fun parseQuery(query: String): Map<String, String> {
+            if (query.isBlank()) return emptyMap()
+            val map = linkedMapOf<String, String>()
+            for (pair in query.split('&')) {
+                val idx = pair.indexOf('=')
+                if (idx <= 0) continue
+                val k = URLDecoder.decode(pair.substring(0, idx), Charsets.UTF_8)
+                val v = URLDecoder.decode(pair.substring(idx + 1), Charsets.UTF_8)
+                map[k] = v
+            }
+            return map
+        }
     }
 }
