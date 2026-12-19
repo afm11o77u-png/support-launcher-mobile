@@ -22,7 +22,12 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.supportlauncher.mobile.auth.GoogleLoopbackOAuth
+import com.supportlauncher.mobile.auth.OAuthQrConfigParser
+import com.supportlauncher.mobile.auth.OAuthQrParseResult
 import com.supportlauncher.mobile.data.SecurePrefs
 import com.supportlauncher.mobile.data.SyncCache
 import com.supportlauncher.mobile.databinding.ActivityMainBinding
@@ -242,6 +247,10 @@ class MainActivity : AppCompatActivity() {
             binding.resumePopupCard.visibility = View.GONE
         }
 
+        binding.btnScanQr.setOnClickListener {
+            startQrCodeScan()
+        }
+
         binding.btnSaveSettings.setOnClickListener {
             saveSettingsFromUi()
             Toast.makeText(this, "設定を保存しました", Toast.LENGTH_SHORT).show()
@@ -342,12 +351,61 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun startQrCodeScan() {
+        binding.btnScanQr.isEnabled = false
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .enableAutoZoom()
+            .build()
+        val scanner = GmsBarcodeScanning.getClient(this, options)
+        scanner.startScan()
+            .addOnSuccessListener { barcode ->
+                binding.btnScanQr.isEnabled = true
+                when (val result = OAuthQrConfigParser.parse(barcode.rawValue)) {
+                    is OAuthQrParseResult.Success -> {
+                        val config = result.config
+                        binding.etClientId.setText(config.clientId)
+                        binding.etClientSecret.setText(config.clientSecret)
+                        binding.etFolderName.setText(config.folderName)
+                        applyAndSaveSettings(config.clientId, config.clientSecret, config.folderName)
+                        refreshSettingsUi()
+                        val msg = "QRコードから設定を読み込みました。「Google サインイン」を押してください。"
+                        binding.tvAuthStatus.text = msg
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    }
+                    is OAuthQrParseResult.Error -> {
+                        binding.tvAuthStatus.text = result.message
+                        Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            .addOnCanceledListener {
+                binding.btnScanQr.isEnabled = true
+            }
+            .addOnFailureListener { e ->
+                binding.btnScanQr.isEnabled = true
+                val msg = e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?.let { "QRコードの読み取りに失敗しました: $it" }
+                    ?: "QRコードの読み取りに失敗しました"
+                binding.tvAuthStatus.text = msg
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            }
+    }
+
     private fun saveSettingsFromUi() {
+        applyAndSaveSettings(
+            clientId = binding.etClientId.text?.toString().orEmpty(),
+            clientSecret = binding.etClientSecret.text?.toString().orEmpty(),
+            folderName = binding.etFolderName.text?.toString().orEmpty(),
+        )
+    }
+
+    private fun applyAndSaveSettings(clientId: String, clientSecret: String, folderName: String) {
         val prevId = prefs.clientId
-        val newId = binding.etClientId.text?.toString().orEmpty().trim()
+        val newId = clientId.trim()
         prefs.clientId = newId
-        prefs.clientSecret = binding.etClientSecret.text?.toString().orEmpty().trim()
-        prefs.folderName = binding.etFolderName.text?.toString().orEmpty().trim()
+        prefs.clientSecret = clientSecret.trim()
+        prefs.folderName = folderName.trim()
         if (prevId != newId) {
             prefs.clearTokens()
             drive.invalidateCache()
