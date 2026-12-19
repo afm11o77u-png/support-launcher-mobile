@@ -1,10 +1,13 @@
 package com.supportlauncher.mobile
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -22,8 +25,10 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -47,7 +52,9 @@ import com.supportlauncher.mobile.sync.YouTubeUrlParser
 import com.supportlauncher.mobile.update.AppUpdater
 import com.supportlauncher.mobile.update.InstallResult
 import com.supportlauncher.mobile.update.UpdateCheckResult
+import com.supportlauncher.mobile.youtube.BackgroundPlaybackEvaluator
 import com.supportlauncher.mobile.youtube.LandscapeModeEvaluator
+import com.supportlauncher.mobile.youtube.MediaPlaybackService
 import com.supportlauncher.mobile.youtube.YouTubeJsObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -95,6 +102,12 @@ class MainActivity : AppCompatActivity() {
     private var isImmersiveModeActive: Boolean = false
     private var isActivityResumed: Boolean = false
     private var lastAppliedWebVideoFit: Boolean = false
+    private var isMediaServiceRunning: Boolean = false
+    private var lastServiceTitle: String = ""
+    private var hasRequestedNotificationPermission: Boolean = false
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
     private val overlayHandler = Handler(Looper.getMainLooper())
     private val dimOverlayRunnable = Runnable {
         binding.landscapeOverlayControls.animate().alpha(0.25f).setDuration(300).start()
@@ -134,6 +147,18 @@ class MainActivity : AppCompatActivity() {
         refreshSettingsUi()
         updateLandscapeViewingMode()
 
+        MediaPlaybackService.onStopActionListener = {
+            runOnUiThread {
+                if (!isDestroyed && !isFinishing) {
+                    binding.youtubeWebView.evaluateJavascript(YouTubeJsObserver.pauseScript(), null)
+                    currentPaused = true
+                    updateKeepScreenOn()
+                    updateBackgroundPlaybackState()
+                }
+            }
+        }
+        updateBackgroundPlaybackState()
+
         if (prefs.isSignedIn()) {
             syncAll(silent = true)
         }
@@ -160,6 +185,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        MediaPlaybackService.onStopActionListener = null
+        stopMediaPlaybackService()
         overlayHandler.removeCallbacks(dimOverlayRunnable)
         super.onDestroy()
     }
@@ -168,6 +195,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         isActivityResumed = true
         updateKeepScreenOn()
+        updateBackgroundPlaybackState()
     }
 
     override fun onPause() {
@@ -211,6 +239,10 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                view?.evaluateJavascript(
+                    YouTubeJsObserver.backgroundPlaybackScript(prefs.backgroundPlaybackEnabled),
+                    null,
+                )
                 view?.evaluateJavascript(YouTubeJsObserver.OBSERVER_SCRIPT, null)
                 if (lastAppliedWebVideoFit) {
                     view?.evaluateJavascript(YouTubeJsObserver.landscapeFitScript(true), null)
@@ -242,6 +274,7 @@ class MainActivity : AppCompatActivity() {
                 binding.mainLayout.visibility = View.GONE
                 updateLandscapeViewingMode()
                 updateKeepScreenOn()
+                updateBackgroundPlaybackState()
             }
 
             override fun onHideCustomView() {
@@ -253,6 +286,7 @@ class MainActivity : AppCompatActivity() {
                 customViewCallback = null
                 updateLandscapeViewingMode()
                 updateKeepScreenOn()
+                updateBackgroundPlaybackState()
             }
         }
 
@@ -334,6 +368,17 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnScanQr.setOnClickListener {
             startQrCodeScan()
+        }
+
+        binding.switchBackgroundPlayback.setOnCheckedChangeListener { _, isChecked ->
+            if (prefs.backgroundPlaybackEnabled != isChecked) {
+                prefs.backgroundPlaybackEnabled = isChecked
+            }
+            applyBackgroundPlaybackJsFlag()
+            updateBackgroundPlaybackState()
+            if (isChecked) {
+                requestNotificationPermissionIfNeeded()
+            }
         }
 
         binding.btnSaveSettings.setOnClickListener {
@@ -439,6 +484,7 @@ class MainActivity : AppCompatActivity() {
         }
         updateLandscapeViewingMode()
         updateKeepScreenOn()
+        updateBackgroundPlaybackState()
     }
 
     private fun updateKeepScreenOn() {
@@ -453,6 +499,81 @@ class MainActivity : AppCompatActivity() {
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+    }
+
+    private fun applyBackgroundPlaybackJsFlag() {
+        binding.youtubeWebView.evaluateJavascript(
+            YouTubeJsObserver.backgroundPlaybackScript(prefs.backgroundPlaybackEnabled),
+            null,
+        )
+    }
+
+    private fun updateBackgroundPlaybackState() {
+        val enabled = prefs.backgroundPlaybackEnabled
+        val isYoutubeTab = activeTabId == R.id.nav_youtube
+        val hasVideo = currentVideoId.isNotBlank() || customView != null
+        val keepInBg = BackgroundPlaybackEvaluator.shouldKeepPlayingInBackground(
+            enabled = enabled,
+            isYoutubeTab = isYoutubeTab,
+            hasVideo = hasVideo,
+            isPaused = currentPaused,
+        )
+        binding.youtubeWebView.keepPlayingInBackground = keepInBg
+
+        if (!keepInBg) {
+            stopMediaPlaybackService()
+            return
+        }
+
+        if (BackgroundPlaybackEvaluator.shouldStartForegroundService(
+                enabled = enabled,
+                isYoutubeTab = isYoutubeTab,
+                hasVideo = hasVideo,
+                isPaused = currentPaused,
+                isActivityResumed = isActivityResumed,
+            )
+        ) {
+            startOrUpdateMediaPlaybackService()
+        }
+    }
+
+    private fun startOrUpdateMediaPlaybackService() {
+        val title = BackgroundPlaybackEvaluator.resolveNotificationTitle(currentTitle)
+        if (isMediaServiceRunning && lastServiceTitle == title) return
+
+        val intent = Intent(this, MediaPlaybackService::class.java).apply {
+            action = MediaPlaybackService.ACTION_START
+            putExtra(MediaPlaybackService.EXTRA_TITLE, title)
+        }
+        runCatching {
+            ContextCompat.startForegroundService(this, intent)
+        }.onSuccess {
+            isMediaServiceRunning = true
+            lastServiceTitle = title
+        }.onFailure {
+            isMediaServiceRunning = false
+        }
+    }
+
+    private fun stopMediaPlaybackService() {
+        if (!isMediaServiceRunning) return
+        isMediaServiceRunning = false
+        lastServiceTitle = ""
+        runCatching {
+            stopService(Intent(this, MediaPlaybackService::class.java))
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (hasRequestedNotificationPermission) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        hasRequestedNotificationPermission = true
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private fun updateLandscapeViewingMode() {
@@ -611,6 +732,10 @@ class MainActivity : AppCompatActivity() {
             else -> "OAuth クライアント ID とシークレットを入力してください。"
         }
         binding.tvCurrentVersion.text = "現在のバージョン: v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})"
+        val bgEnabled = prefs.backgroundPlaybackEnabled
+        if (binding.switchBackgroundPlayback.isChecked != bgEnabled) {
+            binding.switchBackgroundPlayback.isChecked = bgEnabled
+        }
     }
 
     private fun resumeVideoInWebView(state: PlaybackState) {
@@ -873,6 +998,10 @@ class MainActivity : AppCompatActivity() {
                 currentPaused = paused
                 currentUrl = url
                 updateKeepScreenOn()
+                updateBackgroundPlaybackState()
+                if (!paused && videoId.isNotBlank() && prefs.backgroundPlaybackEnabled && isActivityResumed) {
+                    requestNotificationPermissionIfNeeded()
+                }
 
                 if (videoId.isNotBlank() && (reason == "pause" || reason == "ended" || reason == "background")) {
                     persistCurrentPlayback(forceUpload = true)

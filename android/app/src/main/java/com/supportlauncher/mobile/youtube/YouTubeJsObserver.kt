@@ -6,6 +6,41 @@ object YouTubeJsObserver {
           if (window.__slmYtObserverInstalled) return;
           window.__slmYtObserverInstalled = true;
 
+          if (typeof window.__slmBackgroundPlaybackEnabled === 'undefined') {
+            window.__slmBackgroundPlaybackEnabled = true;
+          }
+
+          var origHiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
+          var origVisDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState');
+          try {
+            Object.defineProperty(document, 'hidden', {
+              configurable: true,
+              get: function() {
+                if (window.__slmBackgroundPlaybackEnabled) return false;
+                return origHiddenDesc && origHiddenDesc.get ? origHiddenDesc.get.call(document) : false;
+              }
+            });
+            Object.defineProperty(document, 'visibilityState', {
+              configurable: true,
+              get: function() {
+                if (window.__slmBackgroundPlaybackEnabled) return 'visible';
+                return origVisDesc && origVisDesc.get ? origVisDesc.get.call(document) : 'visible';
+              }
+            });
+          } catch (e) {}
+
+          function blockVisibilityEvent(e) {
+            if (window.__slmBackgroundPlaybackEnabled) {
+              e.stopImmediatePropagation();
+            }
+          }
+          ['visibilitychange', 'webkitvisibilitychange'].forEach(function(evt) {
+            document.addEventListener(evt, blockVisibilityEvent, true);
+            window.addEventListener(evt, blockVisibilityEvent, true);
+          });
+          document.addEventListener('pagehide', blockVisibilityEvent, true);
+          window.addEventListener('pagehide', blockVisibilityEvent, true);
+
           function extractVideoId(url) {
             try {
               var u = new URL(url);
@@ -87,6 +122,8 @@ object YouTubeJsObserver {
             var video = document.querySelector('video');
             if (video && !video.__slmHooked) {
               video.__slmHooked = true;
+              video.addEventListener('play', function() { report('play'); });
+              video.addEventListener('playing', function() { report('play'); });
               video.addEventListener('pause', function() { report('pause'); });
               video.addEventListener('ended', function() { report('ended'); });
               video.addEventListener('loadedmetadata', applyPendingSeek);
@@ -117,6 +154,21 @@ object YouTubeJsObserver {
           report('init');
         })();
     """.trimIndent()
+
+    fun backgroundPlaybackScript(enabled: Boolean): String {
+        return "window.__slmBackgroundPlaybackEnabled = $enabled;"
+    }
+
+    fun pauseScript(): String {
+        return """
+            (function() {
+              var video = document.querySelector('video');
+              if (video && !video.paused) {
+                try { video.pause(); } catch (e) {}
+              }
+            })();
+        """.trimIndent()
+    }
 
     fun seekScript(videoId: String, seconds: Double): String {
         val safeId = videoId.replace("'", "")

@@ -74,7 +74,7 @@
                             android:textSize="12sp" />
                     </LinearLayout>
 
-                    <WebView
+                    <com.supportlauncher.mobile.youtube.BackgroundAudioWebView
                         android:id="@+id/youtubeWebView"
                         android:layout_width="match_parent"
                         android:layout_height="0dp"
@@ -325,6 +325,38 @@
                         android:layout_marginTop="8dp"
                         android:textColor="@color/text_secondary"
                         android:textSize="13sp" />
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginVertical="20dp"
+                        android:background="@color/border_subtle" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="YouTube 再生設定"
+                        android:textColor="@color/text_primary"
+                        android:textSize="18sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchBackgroundPlayback"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:checked="true"
+                        android:text="画面OFF時のバックグラウンド再生"
+                        android:textColor="@color/text_primary"
+                        android:textSize="15sp" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="画面をオフにしたり別アプリへ切り替えても音声の再生を続けます。"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
 
                     <View
                         android:layout_width="match_parent"
