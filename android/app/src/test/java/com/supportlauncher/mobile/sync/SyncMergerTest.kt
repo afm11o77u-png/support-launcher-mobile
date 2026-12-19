@@ -216,4 +216,33 @@ class SyncMergerTest {
         val book2 = SyncMerger.parseShortcutBook(localActiveRemoteDeleted.filePayloadJson)
         assertEquals(1, book2.items.size)
     }
+
+    @Test
+    fun sortsFoldersAndItemsByFractionalDoubleOrder() {
+        val json = """
+            {
+              "schemaVersion": 1,
+              "folders": [
+                { "id": "f2", "parentId": "", "name": "Second", "order": 1.5, "deleted": false, "updatedAt": "2026-12-19T10:00:00Z" },
+                { "id": "f1", "parentId": "", "name": "First", "order": 1.25, "deleted": false, "updatedAt": "2026-12-19T10:00:00Z" },
+                { "id": "f0", "parentId": "", "name": "Zero", "order": 0.5, "deleted": false, "updatedAt": "2026-12-19T10:00:00Z" }
+              ],
+              "items": [
+                { "id": "i2", "folderId": "", "url": "https://m.youtube.com/watch?v=3", "title": "Third", "order": 2.0, "deleted": false, "updatedAt": "2026-12-19T10:00:00Z" },
+                { "id": "i1", "folderId": "", "url": "https://m.youtube.com/watch?v=2", "title": "Middle", "order": 1.1, "deleted": false, "updatedAt": "2026-12-19T10:00:00Z" },
+                { "id": "i0", "folderId": "", "url": "https://m.youtube.com/watch?v=1", "title": "Top", "order": 1.05, "deleted": false, "updatedAt": "2026-12-19T10:00:00Z" }
+              ]
+            }
+        """.trimIndent()
+
+        val book = SyncMerger.parseShortcutBook(json)
+        assertEquals(listOf("f0", "f1", "f2"), book.folders.map { it.id })
+        assertEquals(0.5, book.folders[0].order, 0.0001)
+        assertEquals(1.25, book.folders[1].order, 0.0001)
+        assertEquals(1.5, book.folders[2].order, 0.0001)
+
+        assertEquals(listOf("i0", "i1", "i2"), book.items.map { it.id })
+        assertEquals(1.05, book.items[0].order, 0.0001)
+        assertEquals(1.1, book.items[1].order, 0.0001)
+    }
 }

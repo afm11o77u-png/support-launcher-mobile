@@ -7,7 +7,7 @@ data class ShortcutFolder(
     val id: String,
     val parentId: String,
     val name: String,
-    val order: Int,
+    val order: Double,
     val deleted: Boolean,
     val updatedAt: String,
 )
@@ -18,7 +18,7 @@ data class ShortcutItem(
     val url: String,
     val title: String,
     val iconUrl: String,
-    val order: Int,
+    val order: Double,
     val deleted: Boolean,
     val updatedAt: String,
 )
@@ -53,12 +53,13 @@ object SyncMerger {
                     val o = foldersArr.optJSONObject(i) ?: continue
                     val id = o.optString("id", "").trim()
                     if (id.isEmpty()) continue
+                    val rawOrder = o.optDouble("order", i.toDouble())
                     add(
                         ShortcutFolder(
                             id = id,
-                            parentId = o.optString("parentId", ""),
+                            parentId = if (o.isNull("parentId")) "" else o.optString("parentId", ""),
                             name = o.optString("name", ""),
-                            order = o.optInt("order", i),
+                            order = if (rawOrder.isFinite()) rawOrder else i.toDouble(),
                             deleted = o.optBoolean("deleted", false),
                             updatedAt = o.optString("updatedAt", ""),
                         ),
@@ -71,14 +72,15 @@ object SyncMerger {
                     val o = itemsArr.optJSONObject(i) ?: continue
                     val id = o.optString("id", "").trim()
                     if (id.isEmpty()) continue
+                    val rawOrder = o.optDouble("order", i.toDouble())
                     add(
                         ShortcutItem(
                             id = id,
-                            folderId = o.optString("folderId", ""),
+                            folderId = if (o.isNull("folderId")) "" else o.optString("folderId", ""),
                             url = o.optString("url", ""),
                             title = o.optString("title", ""),
                             iconUrl = o.optString("iconUrl", ""),
-                            order = o.optInt("order", i),
+                            order = if (rawOrder.isFinite()) rawOrder else i.toDouble(),
                             deleted = o.optBoolean("deleted", false),
                             updatedAt = o.optString("updatedAt", ""),
                         ),

@@ -590,27 +590,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun showShortcutsDialog() {
         val book = SyncMerger.parseShortcutBook(cache.readShortcuts())
-        if (book.items.isEmpty()) {
+        if (book.items.isEmpty() && book.folders.isEmpty()) {
             Toast.makeText(this, "ショートカットがありません。同期を実行してください。", Toast.LENGTH_SHORT).show()
             return
         }
-        val folderNames = book.folders.associate { it.id to it.name }
-        val labels = book.items.map { item ->
-            val folder = folderNames[item.folderId]
-            if (folder.isNullOrBlank()) item.title.ifBlank { item.url }
-            else "[$folder] ${item.title.ifBlank { item.url }}"
-        }.toTypedArray()
-
-        AlertDialog.Builder(this)
-            .setTitle("YouTube ショートカット")
-            .setItems(labels) { _, which ->
-                val url = book.items[which].url
-                if (url.isNotBlank()) {
-                    binding.youtubeWebView.loadUrl(url)
-                }
-            }
-            .setNegativeButton("閉じる", null)
-            .show()
+        ShortcutSheetDialog(this, book) { url ->
+            binding.youtubeWebView.loadUrl(url)
+        }.show()
     }
 
     private fun persistPlayback(
