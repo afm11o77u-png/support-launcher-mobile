@@ -5,10 +5,9 @@ export default defineConfig(({ mode }) => {
   const isAndroidEmbed = mode === "android";
   return {
     base: isAndroidEmbed ? "./" : "/support-launcher-mobile/",
-    plugins: isAndroidEmbed
-      ? []
-      : [
-          VitePWA({
+    plugins: [
+      VitePWA({
+        disable: isAndroidEmbed,
             registerType: "autoUpdate",
             includeAssets: ["favicon.svg", "icons/icon-192.png", "icons/icon-512.png"],
             manifest: {
@@ -33,6 +32,6 @@ export default defineConfig(({ mode }) => {
               globPatterns: ["**/*.{js,css,html,svg,png,webmanifest,ico}"],
             },
           }),
-        ],
+    ],
   };
 });
