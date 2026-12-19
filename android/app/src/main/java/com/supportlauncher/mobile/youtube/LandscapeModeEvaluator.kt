@@ -1,0 +1,33 @@
+package com.supportlauncher.mobile.youtube
+
+data class LandscapeUiState(
+    val isImmersiveSystemBars: Boolean,
+    val hideChromeBars: Boolean,
+    val applyWebVideoFit: Boolean,
+    val showOverlayControls: Boolean,
+    val showMenuButton: Boolean,
+)
+
+object LandscapeModeEvaluator {
+    fun evaluate(
+        isLandscape: Boolean,
+        isYoutubeTab: Boolean,
+        isCustomViewFullscreen: Boolean,
+        isMenuTemporarilyShown: Boolean,
+    ): LandscapeUiState {
+        val inLandscapeYoutube = isLandscape && isYoutubeTab
+        val isImmersiveSystemBars = isCustomViewFullscreen || inLandscapeYoutube
+        val hideChromeBars = isCustomViewFullscreen || (inLandscapeYoutube && !isMenuTemporarilyShown)
+        val applyWebVideoFit = !isCustomViewFullscreen && inLandscapeYoutube && !isMenuTemporarilyShown
+        val showOverlayControls = isCustomViewFullscreen || inLandscapeYoutube
+        val showMenuButton = !isCustomViewFullscreen && inLandscapeYoutube
+
+        return LandscapeUiState(
+            isImmersiveSystemBars = isImmersiveSystemBars,
+            hideChromeBars = hideChromeBars,
+            applyWebVideoFit = applyWebVideoFit,
+            showOverlayControls = showOverlayControls,
+            showMenuButton = showMenuButton,
+        )
+    }
+}

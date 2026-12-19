@@ -2,9 +2,14 @@ package com.supportlauncher.mobile
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -13,6 +18,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
@@ -40,6 +46,7 @@ import com.supportlauncher.mobile.sync.YouTubeUrlParser
 import com.supportlauncher.mobile.update.AppUpdater
 import com.supportlauncher.mobile.update.InstallResult
 import com.supportlauncher.mobile.update.UpdateCheckResult
+import com.supportlauncher.mobile.youtube.LandscapeModeEvaluator
 import com.supportlauncher.mobile.youtube.YouTubeJsObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -82,6 +89,15 @@ class MainActivity : AppCompatActivity() {
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 
+    private var isOrientationLocked: Boolean = false
+    private var isLandscapeMenuVisible: Boolean = false
+    private var isImmersiveModeActive: Boolean = false
+    private var lastAppliedWebVideoFit: Boolean = false
+    private val overlayHandler = Handler(Looper.getMainLooper())
+    private val dimOverlayRunnable = Runnable {
+        binding.landscapeOverlayControls.animate().alpha(0.25f).setDuration(300).start()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -91,7 +107,11 @@ class MainActivity : AppCompatActivity() {
             val insets = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
-            view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
+            if (isImmersiveModeActive) {
+                view.setPadding(insets.left, 0, insets.right, 0)
+            } else {
+                view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
+            }
             WindowInsetsCompat.CONSUMED
         }
         WindowInsetsControllerCompat(window, window.decorView).apply {
@@ -110,11 +130,25 @@ class MainActivity : AppCompatActivity() {
         setupUiListeners()
         setupBackNavigation()
         refreshSettingsUi()
+        updateLandscapeViewingMode()
 
         if (prefs.isSignedIn()) {
             syncAll(silent = true)
         }
         checkAppUpdate(auto = true)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (newConfig.orientation != Configuration.ORIENTATION_LANDSCAPE) {
+            isLandscapeMenuVisible = false
+        }
+        updateLandscapeViewingMode()
+    }
+
+    override fun onDestroy() {
+        overlayHandler.removeCallbacks(dimOverlayRunnable)
+        super.onDestroy()
     }
 
     override fun onPause() {
@@ -157,6 +191,9 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 view?.evaluateJavascript(YouTubeJsObserver.OBSERVER_SCRIPT, null)
+                if (lastAppliedWebVideoFit) {
+                    view?.evaluateJavascript(YouTubeJsObserver.landscapeFitScript(true), null)
+                }
                 val seekTarget = pendingResumeSeek
                 if (seekTarget != null && url != null && YouTubeUrlParser.extractVideoId(url) == seekTarget.videoId) {
                     view?.evaluateJavascript(YouTubeJsObserver.seekScript(seekTarget.videoId, seekTarget.positionSeconds), null)
@@ -173,9 +210,16 @@ class MainActivity : AppCompatActivity() {
                 }
                 customView = view
                 customViewCallback = callback
-                binding.fullscreenContainer.addView(view)
+                binding.fullscreenContainer.addView(
+                    view,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    ),
+                )
                 binding.fullscreenContainer.visibility = View.VISIBLE
                 binding.mainLayout.visibility = View.GONE
+                updateLandscapeViewingMode()
             }
 
             override fun onHideCustomView() {
@@ -185,6 +229,7 @@ class MainActivity : AppCompatActivity() {
                 customView = null
                 customViewCallback?.onCustomViewHidden()
                 customViewCallback = null
+                updateLandscapeViewingMode()
             }
         }
 
@@ -229,6 +274,23 @@ class MainActivity : AppCompatActivity() {
         binding.btnShortcuts.setOnClickListener { showShortcutsDialog() }
         binding.btnYoutubeSync.setOnClickListener { syncAll(silent = false) }
         binding.btnWebSync.setOnClickListener { syncAll(silent = false) }
+
+        binding.btnLandscapeLock.setOnClickListener {
+            isOrientationLocked = !isOrientationLocked
+            requestedOrientation = if (isOrientationLocked) {
+                ActivityInfo.SCREEN_ORIENTATION_LOCKED
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+            updateLandscapeLockButton()
+            scheduleOverlayDim()
+        }
+
+        binding.btnLandscapeMenu.setOnClickListener {
+            isLandscapeMenuVisible = !isLandscapeMenuVisible
+            updateLandscapeViewingMode()
+            scheduleOverlayDim()
+        }
 
         binding.resumePopupCard.setOnClickListener {
             val candidate = pendingResumeCandidate ?: return@setOnClickListener
@@ -349,6 +411,74 @@ class MainActivity : AppCompatActivity() {
         if (tabId == R.id.nav_settings) {
             refreshSettingsUi()
         }
+        if (tabId != R.id.nav_youtube) {
+            isLandscapeMenuVisible = false
+        }
+        updateLandscapeViewingMode()
+    }
+
+    private fun updateLandscapeViewingMode() {
+        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val isYoutubeTab = activeTabId == R.id.nav_youtube
+        val isCustomView = customView != null
+        if (!isLandscape || !isYoutubeTab || isCustomView) {
+            isLandscapeMenuVisible = false
+        }
+
+        val state = LandscapeModeEvaluator.evaluate(
+            isLandscape = isLandscape,
+            isYoutubeTab = isYoutubeTab,
+            isCustomViewFullscreen = isCustomView,
+            isMenuTemporarilyShown = isLandscapeMenuVisible,
+        )
+
+        isImmersiveModeActive = state.isImmersiveSystemBars
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        if (state.isImmersiveSystemBars) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+        ViewCompat.requestApplyInsets(binding.mainLayout)
+
+        val chromeVisibility = if (state.hideChromeBars) View.GONE else View.VISIBLE
+        binding.youtubeToolbar.visibility = chromeVisibility
+        binding.bottomNav.visibility = chromeVisibility
+
+        if (lastAppliedWebVideoFit != state.applyWebVideoFit) {
+            lastAppliedWebVideoFit = state.applyWebVideoFit
+            binding.youtubeWebView.evaluateJavascript(
+                YouTubeJsObserver.landscapeFitScript(state.applyWebVideoFit),
+                null,
+            )
+        }
+
+        if (state.showOverlayControls) {
+            val wasHidden = binding.landscapeOverlayControls.visibility != View.VISIBLE
+            binding.landscapeOverlayControls.visibility = View.VISIBLE
+            binding.btnLandscapeMenu.visibility = if (state.showMenuButton) View.VISIBLE else View.GONE
+            binding.btnLandscapeMenu.text = if (isLandscapeMenuVisible) "隠す" else "メニュー"
+            updateLandscapeLockButton()
+            if (wasHidden) {
+                scheduleOverlayDim()
+            }
+        } else {
+            overlayHandler.removeCallbacks(dimOverlayRunnable)
+            binding.landscapeOverlayControls.animate().cancel()
+            binding.landscapeOverlayControls.visibility = View.GONE
+        }
+    }
+
+    private fun updateLandscapeLockButton() {
+        binding.btnLandscapeLock.text = if (isOrientationLocked) "固定中" else "横固定"
+    }
+
+    private fun scheduleOverlayDim() {
+        overlayHandler.removeCallbacks(dimOverlayRunnable)
+        binding.landscapeOverlayControls.animate().cancel()
+        binding.landscapeOverlayControls.alpha = 0.85f
+        overlayHandler.postDelayed(dimOverlayRunnable, 3500L)
     }
 
     private fun startQrCodeScan() {

@@ -185,22 +185,31 @@ object SyncMerger {
             merged[id] = when {
                 l == null -> r!!
                 r == null -> l
-                PlaybackResumeEvaluator.compareUtc(
-                    l.optString("updatedAt", ""),
-                    r.optString("updatedAt", ""),
-                ) >= 0 -> l
-                else -> r
+                else -> pickPreferredEntity(l, r)
             }
         }
         return merged
     }
 
+    private fun pickPreferredEntity(local: JSONObject, remote: JSONObject): JSONObject {
+        val cmp = PlaybackResumeEvaluator.compareUtc(
+            local.optString("updatedAt", ""),
+            remote.optString("updatedAt", ""),
+        )
+        if (cmp > 0) return local
+        if (cmp < 0) return remote
+        val localDeleted = local.optBoolean("deleted", false)
+        val remoteDeleted = remote.optBoolean("deleted", false)
+        if (localDeleted && !remoteDeleted) return remote
+        return local
+    }
+
     private fun hasLocalNewer(local: Map<String, JSONObject>, remote: Map<String, JSONObject>): Boolean {
         for ((id, l) in local) {
             val r = remote[id] ?: return true
-            if (PlaybackResumeEvaluator.compareUtc(l.optString("updatedAt", ""), r.optString("updatedAt", "")) > 0) {
-                return true
-            }
+            val cmp = PlaybackResumeEvaluator.compareUtc(l.optString("updatedAt", ""), r.optString("updatedAt", ""))
+            if (cmp > 0) return true
+            if (cmp == 0 && !l.optBoolean("deleted", false) && r.optBoolean("deleted", false)) return true
         }
         return false
     }
@@ -208,9 +217,9 @@ object SyncMerger {
     private fun hasRemoteNewer(local: Map<String, JSONObject>, remote: Map<String, JSONObject>): Boolean {
         for ((id, r) in remote) {
             val l = local[id] ?: return true
-            if (PlaybackResumeEvaluator.compareUtc(r.optString("updatedAt", ""), l.optString("updatedAt", "")) > 0) {
-                return true
-            }
+            val cmp = PlaybackResumeEvaluator.compareUtc(r.optString("updatedAt", ""), l.optString("updatedAt", ""))
+            if (cmp > 0) return true
+            if (cmp == 0 && !r.optBoolean("deleted", false) && l.optBoolean("deleted", false)) return true
         }
         return false
     }

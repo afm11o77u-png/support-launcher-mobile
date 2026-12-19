@@ -3,6 +3,7 @@ package com.supportlauncher.mobile.sync
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -153,5 +154,66 @@ class SyncMergerTest {
         assertEquals(1, book.folders.size)
         assertEquals(1, book.items.size)
         assertEquals("Song", book.items[0].title)
+    }
+
+    @Test
+    fun prefersActiveRecordOverDeletedRecordWhenUpdatedAtMatches() {
+        val ts = "2026-12-19T12:00:00Z"
+        val localDeletedRemoteActive = SyncMerger.mergeShortcuts(
+            localFileJson = """
+                {
+                  "schemaVersion": 1,
+                  "folders": [
+                    { "id": "ysf-1", "parentId": "", "name": "Music", "order": 0, "deleted": true, "updatedAt": "$ts" }
+                  ],
+                  "items": [
+                    { "id": "ysi-1", "folderId": "ysf-1", "url": "https://m.youtube.com/watch?v=dQw4w9WgXcQ", "title": "Song", "order": 0, "deleted": true, "updatedAt": "$ts" }
+                  ]
+                }
+            """.trimIndent(),
+            remoteFileJson = """
+                {
+                  "schemaVersion": 1,
+                  "folders": [
+                    { "id": "ysf-1", "parentId": "", "name": "Music", "order": 0, "deleted": false, "updatedAt": "$ts" }
+                  ],
+                  "items": [
+                    { "id": "ysi-1", "folderId": "ysf-1", "url": "https://m.youtube.com/watch?v=dQw4w9WgXcQ", "title": "Song", "order": 0, "deleted": false, "updatedAt": "$ts" }
+                  ]
+                }
+            """.trimIndent(),
+            nowIso = "2026-12-19T12:01:00Z",
+        )
+        assertTrue(localDeletedRemoteActive.localChanged)
+        assertFalse(localDeletedRemoteActive.shouldUpload)
+        val book1 = SyncMerger.parseShortcutBook(localDeletedRemoteActive.filePayloadJson)
+        assertEquals(1, book1.folders.size)
+        assertEquals(1, book1.items.size)
+
+        val localActiveRemoteDeleted = SyncMerger.mergeShortcuts(
+            localFileJson = """
+                {
+                  "schemaVersion": 1,
+                  "folders": [],
+                  "items": [
+                    { "id": "ysi-1", "folderId": "", "url": "https://m.youtube.com/watch?v=dQw4w9WgXcQ", "title": "Song", "order": 0, "deleted": false, "updatedAt": "$ts" }
+                  ]
+                }
+            """.trimIndent(),
+            remoteFileJson = """
+                {
+                  "schemaVersion": 1,
+                  "folders": [],
+                  "items": [
+                    { "id": "ysi-1", "folderId": "", "url": "https://m.youtube.com/watch?v=dQw4w9WgXcQ", "title": "Song", "order": 0, "deleted": true, "updatedAt": "$ts" }
+                  ]
+                }
+            """.trimIndent(),
+            nowIso = "2026-12-19T12:01:00Z",
+        )
+        assertFalse(localActiveRemoteDeleted.localChanged)
+        assertTrue(localActiveRemoteDeleted.shouldUpload)
+        val book2 = SyncMerger.parseShortcutBook(localActiveRemoteDeleted.filePayloadJson)
+        assertEquals(1, book2.items.size)
     }
 }

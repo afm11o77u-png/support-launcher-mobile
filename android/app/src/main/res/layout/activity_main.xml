@@ -29,6 +29,7 @@
                     android:orientation="vertical">
 
                     <LinearLayout
+                        android:id="@+id/youtubeToolbar"
                         android:layout_width="match_parent"
                         android:layout_height="46dp"
                         android:background="@color/surface_dark"
@@ -400,4 +401,54 @@
         android:layout_height="match_parent"
         android:background="#000000"
         android:visibility="gone" />
+
+    <!-- Landscape Floating Controls (Top Right) -->
+    <LinearLayout
+        android:id="@+id/landscapeOverlayControls"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="10dp"
+        android:layout_marginEnd="12dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnLandscapeLock"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginEnd="6dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingHorizontal="10dp"
+            android:text="横固定"
+            android:textColor="@color/text_primary"
+            android:textSize="11sp"
+            app:backgroundTint="#9916201D"
+            app:cornerRadius="16dp"
+            app:strokeColor="#6614B8A6"
+            app:strokeWidth="1dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnLandscapeMenu"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingHorizontal="10dp"
+            android:text="メニュー"
+            android:textColor="@color/text_primary"
+            android:textSize="11sp"
+            app:backgroundTint="#9916201D"
+            app:cornerRadius="16dp"
+            app:strokeColor="#6694A3B8"
+            app:strokeWidth="1dp" />
+    </LinearLayout>
 </FrameLayout>

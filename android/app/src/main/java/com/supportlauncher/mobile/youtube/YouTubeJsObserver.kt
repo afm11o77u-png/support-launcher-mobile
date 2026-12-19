@@ -56,6 +56,11 @@ object YouTubeJsObserver {
             }
           }
 
+          function updateLandscapeVideoClass() {
+            var active = Boolean(window.__slmLandscapeMode && extractVideoId(location.href) && document.querySelector('video'));
+            document.documentElement.classList.toggle('slm-landscape-video', active);
+          }
+
           function hookVideo() {
             var video = document.querySelector('video');
             if (video && !video.__slmHooked) {
@@ -65,6 +70,7 @@ object YouTubeJsObserver {
               video.addEventListener('loadedmetadata', applyPendingSeek);
             }
             applyPendingSeek();
+            updateLandscapeVideoClass();
           }
 
           window.addEventListener('yt-navigate-finish', function() {
@@ -102,6 +108,52 @@ object YouTubeJsObserver {
                   window.__slmPendingSeek = null;
                 } catch (e) {}
               }
+            })();
+        """.trimIndent()
+    }
+
+    fun landscapeFitScript(enabled: Boolean): String {
+        if (!enabled) {
+            return """
+                (function() {
+                  window.__slmLandscapeMode = false;
+                  document.documentElement.classList.remove('slm-landscape-video');
+                  var style = document.getElementById('slm-landscape-fit-style');
+                  if (style && style.parentNode) style.parentNode.removeChild(style);
+                  window.dispatchEvent(new Event('resize'));
+                })();
+            """.trimIndent()
+        }
+        return """
+            (function() {
+              window.__slmLandscapeMode = true;
+              var css = [
+                'html, body { overflow-x: hidden !important; }',
+                'html.slm-landscape-video, html.slm-landscape-video body { overflow: hidden !important; background: #000 !important; margin: 0 !important; padding: 0 !important; }',
+                'html.slm-landscape-video ytm-mobile-topbar-renderer, html.slm-landscape-video header.mobile-topbar-header, html.slm-landscape-video #header-bar { display: none !important; }',
+                'html.slm-landscape-video #player-container-id, html.slm-landscape-video .player-container { position: fixed !important; top: 0 !important; left: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; z-index: 9999 !important; background: #000 !important; margin: 0 !important; padding: 0 !important; }',
+                'html.slm-landscape-video #player, html.slm-landscape-video #movie_player, html.slm-landscape-video .html5-video-player { width: 100% !important; height: 100% !important; max-width: 100vw !important; max-height: 100vh !important; background: #000 !important; }',
+                'html.slm-landscape-video video, html.slm-landscape-video video.html5-main-video { width: 100% !important; height: 100% !important; max-width: 100vw !important; max-height: 100vh !important; object-fit: contain !important; left: 0 !important; top: 0 !important; }'
+              ].join('\n');
+              var style = document.getElementById('slm-landscape-fit-style');
+              if (!style) {
+                style = document.createElement('style');
+                style.id = 'slm-landscape-fit-style';
+                (document.head || document.documentElement).appendChild(style);
+              }
+              if (style.textContent !== css) {
+                style.textContent = css;
+              }
+              var isWatch = false;
+              try {
+                var u = new URL(location.href);
+                var v = u.searchParams.get('v');
+                var parts = u.pathname.split('/').filter(Boolean);
+                var hasVid = (v && /^[A-Za-z0-9_-]{11}$/.test(v)) || (parts.length >= 2 && (parts[0] === 'shorts' || parts[0] === 'live' || parts[0] === 'embed') && /^[A-Za-z0-9_-]{11}$/.test(parts[1]));
+                isWatch = Boolean(hasVid && document.querySelector('video'));
+              } catch (e) {}
+              document.documentElement.classList.toggle('slm-landscape-video', isWatch);
+              window.dispatchEvent(new Event('resize'));
             })();
         """.trimIndent()
     }
