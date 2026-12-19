@@ -1,0 +1,336 @@
+import { registerSW } from "virtual:pwa-register";
+import { clearToken, readToken, requestAccessToken } from "./auth/gis";
+import {
+  DEVICE_MOBILE,
+  FILE_NOTES,
+  FILE_YOUTUBE_SHORTCUTS,
+  FILE_YOUTUBE_STATE,
+  normalizeFolderName,
+} from "./domain/constants";
+import { parseGuideDocument, parseGuideIndex } from "./domain/guides";
+import { noteContentHash } from "./domain/notes";
+import { formatPosition } from "./domain/playback";
+import { planNotesSync, planPlaybackSync, planShortcutsSync } from "./domain/syncPlan";
+import { compareUtc, nowIso } from "./domain/time";
+import { DriveApiError, DriveSession } from "./drive/client";
+import {
+  loadMeta,
+  loadNotes,
+  loadPlayback,
+  loadSettings,
+  loadShortcutBase,
+  loadShortcuts,
+  loadStatus,
+  saveMeta,
+  saveNotes,
+  savePlayback,
+  saveSettings,
+  saveShortcutBase,
+  saveShortcuts,
+  saveStatus,
+  type PlaybackMeta,
+  type Settings,
+} from "./storage";
+import "./style.css";
+import { mountGuides } from "./ui/guides";
+import { mountNotes } from "./ui/notes";
+import { renderSettings } from "./ui/settings";
+import { mountYouTube } from "./ui/youtube";
+import { h } from "./ui/dom";
+
+registerSW({ immediate: true });
+
+const app = document.querySelector<HTMLElement>("#app");
+if (!app) throw new Error("アプリの描画先がありません");
+
+const header = h("header", { class: "top" });
+const brand = h("div", { class: "brand" });
+brand.append(h("strong", { text: "サポートランチャー" }), h("span", { text: "スマホ" }));
+const syncButton = h("button", { class: "primary", type: "button", text: "同期" });
+const settingsButton = h("button", { class: "icon-btn", type: "button", text: "設定" });
+header.append(brand, h("div", { class: "header-actions" }, syncButton, settingsButton));
+const status = h("div", { class: "status", attrs: { role: "status" } });
+const youtubePanel = h("section", { class: "panel" });
+const notesPanel = h("section", { class: "panel", hidden: true });
+const guidesPanel = h("section", { class: "panel", hidden: true });
+const main = h("main");
+main.append(youtubePanel, notesPanel, guidesPanel);
+const tabs = h("nav", { class: "tabs" });
+const tabButtons = {
+  youtube: h("button", { class: "tab active", type: "button", text: "YouTube" }),
+  notes: h("button", { class: "tab", type: "button", text: "メモ" }),
+  guides: h("button", { class: "tab", type: "button", text: "手順書" }),
+};
+tabs.append(tabButtons.youtube, tabButtons.notes, tabButtons.guides);
+const settingsLayer = h("div", { class: "overlay", hidden: true });
+app.append(header, status, main, tabs, settingsLayer);
+
+const youtube = mountYouTube(youtubePanel);
+const notes = mountNotes(notesPanel);
+const guides = mountGuides(guidesPanel);
+let meta: PlaybackMeta = loadMeta();
+let busy = false;
+
+youtube.setBook(loadShortcuts());
+notes.setNotes(loadNotes());
+const cachedPlayback = loadPlayback();
+if (cachedPlayback) youtube.load(cachedPlayback.videoId, cachedPlayback.positionSeconds, cachedPlayback.title);
+const previous = loadStatus();
+setStatus(previous.message || (readToken() ? "サインイン済みです。同期で PC の続きを読みます。" : "設定でクライアント ID を入れてサインインしてください。"), false);
+
+function setStatus(message: string, isError = false): void {
+  status.textContent = message;
+  status.classList.toggle("error", isError);
+  saveStatus({ at: nowIso(), message });
+}
+
+function showTab(name: "youtube" | "notes" | "guides"): void {
+  youtubePanel.hidden = name !== "youtube";
+  notesPanel.hidden = name !== "notes";
+  guidesPanel.hidden = name !== "guides";
+  for (const [key, button] of Object.entries(tabButtons)) button.classList.toggle("active", key === name);
+}
+
+tabButtons.youtube.addEventListener("click", () => showTab("youtube"));
+tabButtons.notes.addEventListener("click", () => showTab("notes"));
+tabButtons.guides.addEventListener("click", () => showTab("guides"));
+
+youtube.onBook((book) => saveShortcuts(book));
+notes.onChange((list) => saveNotes(list));
+
+youtube.onPersist((force) => {
+  void pushPlayback(force);
+});
+
+guides.onOpen((entry) => {
+  void openGuide(entry.fileName);
+});
+
+settingsButton.addEventListener("click", () => openSettings());
+syncButton.addEventListener("click", () => {
+  void syncAll();
+});
+
+function openSettings(): void {
+  settingsLayer.hidden = false;
+  renderSettings(settingsLayer, loadSettings(), {
+    signedIn: readToken() != null,
+    onSave: (settings) => {
+      persistSettings(settings);
+      setStatus("設定をこのブラウザに保存しました。");
+    },
+    onSignIn: (settings) => {
+      persistSettings(settings);
+      void signIn(true).catch((error: unknown) => setStatus(errorText(error), true));
+    },
+    onSignOut: () => {
+      clearToken();
+      setStatus("サインアウトしました。");
+      openSettings();
+    },
+    onClose: () => {
+      settingsLayer.hidden = true;
+    },
+  });
+}
+
+function persistSettings(settings: Settings): void {
+  const previousId = loadSettings().clientId;
+  saveSettings(settings);
+  if (previousId.trim() !== settings.clientId.trim()) clearToken();
+}
+
+async function signIn(consent: boolean): Promise<string> {
+  const settings = loadSettings();
+  if (!settings.clientId.trim()) {
+    openSettings();
+    throw new Error("ウェブ用クライアント ID を入力してください。");
+  }
+  const token = await requestAccessToken(settings.clientId, consent);
+  setStatus("Google にサインインしました。");
+  return token.accessToken;
+}
+
+async function tokenString(): Promise<string> {
+  const existing = readToken();
+  if (existing) return existing.accessToken;
+  return signIn(false);
+}
+
+async function withDrive<T>(fn: (drive: DriveSession) => Promise<T>): Promise<T> {
+  const settings = loadSettings();
+  const run = (token: string) => fn(new DriveSession(token, normalizeFolderName(settings.folderName)));
+  try {
+    return await run(await tokenString());
+  } catch (error) {
+    if (error instanceof DriveApiError && error.status === 401) {
+      clearToken();
+      return run(await signIn(true));
+    }
+    throw error;
+  }
+}
+
+async function pushPlayback(force: boolean): Promise<void> {
+  const stamp = nowIso();
+  const state = youtube.getPlayback(stamp, force);
+  if (!state) return;
+  savePlayback(state);
+  meta = { ...meta, lastLocalSavedAt: state.updatedAt };
+  saveMeta(meta);
+  if (!readToken() && !loadSettings().clientId.trim()) {
+    setStatus("再生位置をこの端末に保存しました。");
+    return;
+  }
+  try {
+    await withDrive(async (drive) => {
+      const remote = await drive.readRootFile(FILE_YOUTUBE_STATE);
+      const plan = planPlaybackSync(state, remote, { localDevice: DEVICE_MOBILE });
+      if (!plan.ok) throw new Error(plan.error);
+      if (!plan.uploadJson) {
+        setStatus("PC側の再生位置の方が新しいので、上書きしませんでした。");
+        return;
+      }
+      await drive.writeRootFile(FILE_YOUTUBE_STATE, plan.uploadJson);
+      setStatus("再生位置を PC と同期しました。");
+    });
+  } catch (error) {
+    setStatus(`${errorText(error)} 再生位置は端末内に残しています。`, true);
+  }
+}
+
+async function syncAll(): Promise<void> {
+  if (busy) return;
+  if (!loadSettings().clientId.trim()) {
+    openSettings();
+    setStatus("先にウェブ用クライアント ID を保存してください。", true);
+    return;
+  }
+  busy = true;
+  syncButton.disabled = true;
+  setStatus("同期しています…");
+  const messages: string[] = [];
+  const errors: string[] = [];
+  const stamp = nowIso();
+  try {
+    await withDrive(async (drive) => {
+      const localPlayback = youtube.getPlayback(stamp, false) ?? loadPlayback();
+      try {
+        const remoteState = await drive.readRootFile(FILE_YOUTUBE_STATE);
+        const plan = planPlaybackSync(localPlayback, remoteState, {
+          currentVideoId: youtube.videoId(),
+          currentPositionSeconds: youtube.currentTime(),
+          lastLocalSavedAt: meta.lastLocalSavedAt,
+          lastAppliedRemoteAt: meta.lastAppliedRemoteAt,
+          localDevice: DEVICE_MOBILE,
+        });
+        if (!plan.ok) errors.push(plan.error);
+        else {
+          if (plan.uploadJson && localPlayback) {
+            await drive.writeRootFile(FILE_YOUTUBE_STATE, plan.uploadJson);
+            meta = { ...meta, lastLocalSavedAt: localPlayback.updatedAt };
+            savePlayback(localPlayback);
+            messages.push("再生位置を送りました");
+          }
+          if (plan.offerResume && plan.remote) {
+            youtube.load(plan.remote.videoId, plan.remote.positionSeconds, plan.remote.title);
+            youtube.setBanner(`PCの続き（${formatPosition(plan.remote.positionSeconds)}）から再生できます`);
+            meta = { ...meta, lastAppliedRemoteAt: plan.remote.updatedAt };
+            messages.push("PCの続きを読み込みました");
+          }
+          saveMeta(meta);
+        }
+      } catch (error) {
+        errors.push(errorText(error));
+      }
+
+      try {
+        const remoteShortcuts = await drive.readRootFile(FILE_YOUTUBE_SHORTCUTS);
+        const plan = planShortcutsSync(youtube.getBook(), remoteShortcuts, loadShortcutBase(), stamp);
+        if (!plan.ok) errors.push(plan.error);
+        else {
+          if (plan.uploadJson) {
+            await drive.writeRootFile(FILE_YOUTUBE_SHORTCUTS, plan.uploadJson);
+            messages.push("ショートカットを送りました");
+          } else if (plan.localChanged) messages.push("ショートカットを受け取りました");
+          saveShortcuts(plan.book);
+          saveShortcutBase(plan.newBase);
+          youtube.setBook(plan.book);
+        }
+      } catch (error) {
+        errors.push(errorText(error));
+      }
+
+      try {
+        const editing = notes.editingSnapshot();
+        const localNotes = notes.flush();
+        const remoteNotes = await drive.readRootFile(FILE_NOTES);
+        const plan = planNotesSync(localNotes, remoteNotes, stamp);
+        if (!plan.ok) errors.push(plan.error);
+        else {
+          if (plan.uploadJson) {
+            await drive.writeRootFile(FILE_NOTES, plan.uploadJson);
+            messages.push("メモを送りました");
+          } else if (plan.localChanged) messages.push("メモを受け取りました");
+          if (plan.conflictsResolved) messages.push(`メモ ${plan.conflictsResolved} 件を更新日時でまとめました`);
+          if (editing) {
+            const after = plan.merged.find((note) => note.id === editing.id);
+            if (after && noteContentHash(after) !== noteContentHash(editing) && compareUtc(after.updatedAt, editing.updatedAt) > 0) {
+              messages.push("同じメモは PC 側の方が新しかったので、PC側を表示しています");
+            }
+          }
+          saveNotes(plan.merged);
+          notes.setNotes(plan.merged);
+        }
+      } catch (error) {
+        errors.push(errorText(error));
+      }
+
+      try {
+        const indexJson = await drive.readGuideIndex();
+        if (!indexJson) guides.setEntries([]);
+        else {
+          const parsed = parseGuideIndex(indexJson);
+          if (!parsed.ok) errors.push(parsed.error);
+          else {
+            guides.setEntries(parsed.guides);
+            messages.push(`手順書 ${parsed.guides.length} 件`);
+          }
+        }
+      } catch (error) {
+        errors.push(errorText(error));
+      }
+    });
+  } catch (error) {
+    errors.push(errorText(error));
+  } finally {
+    busy = false;
+    syncButton.disabled = false;
+  }
+  if (errors.length) setStatus(`${errors[0]}${messages.length ? ` / ${messages.join("、")}` : ""}`, true);
+  else setStatus(messages.join("、") || "同期しました。変更はありません。");
+}
+
+async function openGuide(fileName: string): Promise<void> {
+  try {
+    await withDrive(async (drive) => {
+      const json = await drive.readGuideFile(fileName);
+      if (!json) {
+        guides.showDocument(null, "手順書のファイルがドライブにありません。");
+        return;
+      }
+      const parsed = parseGuideDocument(json);
+      if (!parsed.ok) guides.showDocument(null, parsed.error);
+      else guides.showDocument(parsed.document);
+    });
+  } catch (error) {
+    guides.showDocument(null, errorText(error));
+  }
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  return "同期に失敗しました。";
+}
+
+if (readToken()) void syncAll();
