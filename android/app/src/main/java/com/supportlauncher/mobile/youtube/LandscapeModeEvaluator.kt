@@ -14,7 +14,17 @@ object LandscapeModeEvaluator {
         isYoutubeTab: Boolean,
         isCustomViewFullscreen: Boolean,
         isMenuTemporarilyShown: Boolean,
+        isInPictureInPictureMode: Boolean = false,
     ): LandscapeUiState {
+        if (isInPictureInPictureMode) {
+            return LandscapeUiState(
+                isImmersiveSystemBars = true,
+                hideChromeBars = true,
+                applyWebVideoFit = !isCustomViewFullscreen,
+                showOverlayControls = false,
+                showMenuButton = false,
+            )
+        }
         if (!isLandscape) {
             return LandscapeUiState(
                 isImmersiveSystemBars = false,

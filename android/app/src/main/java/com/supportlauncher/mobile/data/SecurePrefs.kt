@@ -57,6 +57,10 @@ class SecurePrefs(context: Context) {
         get() = prefs.getBoolean(KEY_BACKGROUND_PLAYBACK_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_BACKGROUND_PLAYBACK_ENABLED, value).apply()
 
+    var pipEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PIP_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_PIP_ENABLED, value).apply()
+
     fun hasCredentials(): Boolean = clientId.isNotBlank() && clientSecret.isNotBlank()
 
     fun isSignedIn(): Boolean = !refreshToken.isNullOrBlank() || !accessToken.isNullOrBlank()
@@ -80,5 +84,6 @@ class SecurePrefs(context: Context) {
         private const val KEY_LAST_LOCAL_SAVED_AT = "last_local_saved_at"
         private const val KEY_LAST_APPLIED_REMOTE_AT = "last_applied_remote_at"
         private const val KEY_BACKGROUND_PLAYBACK_ENABLED = "background_playback_enabled"
+        private const val KEY_PIP_ENABLED = "pip_enabled"
     }
 }

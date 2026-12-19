@@ -358,6 +358,24 @@
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
 
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchPip"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:checked="true"
+                        android:text="ホームに戻ったとき小窓（PiP）で再生"
+                        android:textColor="@color/text_primary"
+                        android:textSize="15sp" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="YouTube 動画の再生中にホーム画面へ戻ると、16:9 の小窓で再生を続けます。"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
+
                     <View
                         android:layout_width="match_parent"
                         android:layout_height="1dp"

@@ -154,4 +154,36 @@ class LandscapeModeEvaluatorTest {
             )
         )
     }
+
+    @Test
+    fun pictureInPictureHidesChromeAndOverlayControlsAndAppliesVideoFit() {
+        val state = LandscapeModeEvaluator.evaluate(
+            isLandscape = false,
+            isYoutubeTab = true,
+            isCustomViewFullscreen = false,
+            isMenuTemporarilyShown = true,
+            isInPictureInPictureMode = true,
+        )
+        assertTrue(state.isImmersiveSystemBars)
+        assertTrue(state.hideChromeBars)
+        assertTrue(state.applyWebVideoFit)
+        assertFalse(state.showOverlayControls)
+        assertFalse(state.showMenuButton)
+    }
+
+    @Test
+    fun pictureInPictureWithCustomViewSkipsWebVideoFit() {
+        val state = LandscapeModeEvaluator.evaluate(
+            isLandscape = true,
+            isYoutubeTab = true,
+            isCustomViewFullscreen = true,
+            isMenuTemporarilyShown = false,
+            isInPictureInPictureMode = true,
+        )
+        assertTrue(state.isImmersiveSystemBars)
+        assertTrue(state.hideChromeBars)
+        assertFalse(state.applyWebVideoFit)
+        assertFalse(state.showOverlayControls)
+        assertFalse(state.showMenuButton)
+    }
 }

@@ -2,15 +2,23 @@ package com.supportlauncher.mobile
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Rational
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -55,6 +63,7 @@ import com.supportlauncher.mobile.update.UpdateCheckResult
 import com.supportlauncher.mobile.youtube.BackgroundPlaybackEvaluator
 import com.supportlauncher.mobile.youtube.LandscapeModeEvaluator
 import com.supportlauncher.mobile.youtube.MediaPlaybackService
+import com.supportlauncher.mobile.youtube.PictureInPictureEvaluator
 import com.supportlauncher.mobile.youtube.YouTubeJsObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -105,6 +114,24 @@ class MainActivity : AppCompatActivity() {
     private var isMediaServiceRunning: Boolean = false
     private var lastServiceTitle: String = ""
     private var hasRequestedNotificationPermission: Boolean = false
+    private var wasInPipMode: Boolean = false
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_PIP_TOGGLE_PLAY) return
+            if (isDestroyed || isFinishing) return
+            val nextPaused = !currentPaused
+            val script = if (nextPaused) {
+                YouTubeJsObserver.pauseScript()
+            } else {
+                YouTubeJsObserver.playScript()
+            }
+            binding.youtubeWebView.evaluateJavascript(script, null)
+            currentPaused = nextPaused
+            updateKeepScreenOn()
+            updateBackgroundPlaybackState()
+            updatePictureInPictureParams()
+        }
+    }
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { _ -> }
@@ -122,7 +149,9 @@ class MainActivity : AppCompatActivity() {
             val insets = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
-            if (isImmersiveModeActive) {
+            if (isInPictureInPictureMode) {
+                view.setPadding(0, 0, 0, 0)
+            } else if (isImmersiveModeActive) {
                 view.setPadding(insets.left, 0, insets.right, 0)
             } else {
                 view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
@@ -154,10 +183,18 @@ class MainActivity : AppCompatActivity() {
                     currentPaused = true
                     updateKeepScreenOn()
                     updateBackgroundPlaybackState()
+                    updatePictureInPictureParams()
                 }
             }
         }
+        ContextCompat.registerReceiver(
+            this,
+            pipActionReceiver,
+            IntentFilter(ACTION_PIP_TOGGLE_PLAY),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         updateBackgroundPlaybackState()
+        updatePictureInPictureParams()
 
         if (prefs.isSignedIn()) {
             syncAll(silent = true)
@@ -167,7 +204,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (newConfig.orientation != Configuration.ORIENTATION_LANDSCAPE) {
+        if (!isInPictureInPictureMode && newConfig.orientation != Configuration.ORIENTATION_LANDSCAPE) {
             isLandscapeMenuVisible = false
             if (customView != null) {
                 binding.youtubeWebView.webChromeClient?.onHideCustomView()
@@ -184,7 +221,42 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && shouldEnterPipNow() && !isInPictureInPictureMode) {
+            enterPictureInPictureMode(buildPictureInPictureParams(shouldEnter = true))
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode) {
+            wasInPipMode = true
+            binding.youtubeToolbar.visibility = View.GONE
+            binding.bottomNav.visibility = View.GONE
+            binding.landscapeOverlayControls.visibility = View.GONE
+            binding.resumePopupCard.visibility = View.GONE
+            binding.mainLayout.setPadding(0, 0, 0, 0)
+        }
+        updateLandscapeViewingMode()
+        binding.youtubeWebView.post {
+            if (!isDestroyed && !isFinishing) {
+                binding.youtubeWebView.evaluateJavascript(
+                    YouTubeJsObserver.landscapeFitScript(lastAppliedWebVideoFit),
+                    null,
+                )
+            }
+        }
+        updateKeepScreenOn()
+        updateBackgroundPlaybackState()
+        updatePictureInPictureParams()
+    }
+
     override fun onDestroy() {
+        runCatching { unregisterReceiver(pipActionReceiver) }
         MediaPlaybackService.onStopActionListener = null
         stopMediaPlaybackService()
         overlayHandler.removeCallbacks(dimOverlayRunnable)
@@ -194,8 +266,10 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        wasInPipMode = false
         updateKeepScreenOn()
         updateBackgroundPlaybackState()
+        updatePictureInPictureParams()
     }
 
     override fun onPause() {
@@ -204,6 +278,19 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
         if (currentVideoId.isNotBlank()) {
             persistCurrentPlayback(forceUpload = true)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isInPictureInPictureMode && wasInPipMode) {
+            wasInPipMode = false
+            binding.youtubeWebView.evaluateJavascript(YouTubeJsObserver.pauseScript(), null)
+            currentPaused = true
+            binding.youtubeWebView.keepPlayingInBackground = false
+            updateKeepScreenOn()
+            stopMediaPlaybackService()
+            updatePictureInPictureParams()
         }
     }
 
@@ -275,6 +362,7 @@ class MainActivity : AppCompatActivity() {
                 updateLandscapeViewingMode()
                 updateKeepScreenOn()
                 updateBackgroundPlaybackState()
+                updatePictureInPictureParams()
             }
 
             override fun onHideCustomView() {
@@ -287,6 +375,7 @@ class MainActivity : AppCompatActivity() {
                 updateLandscapeViewingMode()
                 updateKeepScreenOn()
                 updateBackgroundPlaybackState()
+                updatePictureInPictureParams()
             }
         }
 
@@ -379,6 +468,13 @@ class MainActivity : AppCompatActivity() {
             if (isChecked) {
                 requestNotificationPermissionIfNeeded()
             }
+        }
+
+        binding.switchPip.setOnCheckedChangeListener { _, isChecked ->
+            if (prefs.pipEnabled != isChecked) {
+                prefs.pipEnabled = isChecked
+            }
+            updatePictureInPictureParams()
         }
 
         binding.btnSaveSettings.setOnClickListener {
@@ -485,6 +581,7 @@ class MainActivity : AppCompatActivity() {
         updateLandscapeViewingMode()
         updateKeepScreenOn()
         updateBackgroundPlaybackState()
+        updatePictureInPictureParams()
     }
 
     private fun updateKeepScreenOn() {
@@ -589,6 +686,7 @@ class MainActivity : AppCompatActivity() {
             isYoutubeTab = isYoutubeTab,
             isCustomViewFullscreen = isCustomView,
             isMenuTemporarilyShown = isLandscapeMenuVisible,
+            isInPictureInPictureMode = isInPictureInPictureMode,
         )
 
         isImmersiveModeActive = state.isImmersiveSystemBars
@@ -735,6 +833,10 @@ class MainActivity : AppCompatActivity() {
         val bgEnabled = prefs.backgroundPlaybackEnabled
         if (binding.switchBackgroundPlayback.isChecked != bgEnabled) {
             binding.switchBackgroundPlayback.isChecked = bgEnabled
+        }
+        val pipEnabled = prefs.pipEnabled
+        if (binding.switchPip.isChecked != pipEnabled) {
+            binding.switchPip.isChecked = pipEnabled
         }
     }
 
@@ -999,6 +1101,7 @@ class MainActivity : AppCompatActivity() {
                 currentUrl = url
                 updateKeepScreenOn()
                 updateBackgroundPlaybackState()
+                updatePictureInPictureParams()
                 if (!paused && videoId.isNotBlank() && prefs.backgroundPlaybackEnabled && isActivityResumed) {
                     requestNotificationPermissionIfNeeded()
                 }
@@ -1071,5 +1174,55 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun shouldEnterPipNow(): Boolean {
+        return PictureInPictureEvaluator.shouldEnterPictureInPicture(
+            enabled = prefs.pipEnabled,
+            isYoutubeTab = activeTabId == R.id.nav_youtube,
+            hasVideo = currentVideoId.isNotBlank() || customView != null,
+            isPaused = currentPaused,
+        )
+    }
+
+    private fun buildPictureInPictureParams(shouldEnter: Boolean): PictureInPictureParams {
+        val iconRes = if (currentPaused) {
+            android.R.drawable.ic_media_play
+        } else {
+            android.R.drawable.ic_media_pause
+        }
+        val actionTitle = if (currentPaused) "再生" else "一時停止"
+        val toggleIntent = Intent(ACTION_PIP_TOGGLE_PLAY).setPackage(packageName)
+        val pendingIntent = PendingIntent.getBroadcast(
+            this,
+            REQUEST_CODE_PIP_TOGGLE,
+            toggleIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val toggleAction = RemoteAction(
+            Icon.createWithResource(this, iconRes),
+            actionTitle,
+            actionTitle,
+            pendingIntent,
+        )
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .setActions(listOf(toggleAction))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(shouldEnter)
+        }
+        return builder.build()
+    }
+
+    private fun updatePictureInPictureParams() {
+        if (isDestroyed || isFinishing) return
+        runCatching {
+            setPictureInPictureParams(buildPictureInPictureParams(shouldEnterPipNow()))
+        }
+    }
+
+    companion object {
+        private const val ACTION_PIP_TOGGLE_PLAY = "com.supportlauncher.mobile.ACTION_PIP_TOGGLE_PLAY"
+        private const val REQUEST_CODE_PIP_TOGGLE = 1001
     }
 }

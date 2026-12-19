@@ -170,6 +170,17 @@ object YouTubeJsObserver {
         """.trimIndent()
     }
 
+    fun playScript(): String {
+        return """
+            (function() {
+              var video = document.querySelector('video');
+              if (video && video.paused) {
+                try { video.play().catch(function(){}); } catch (e) {}
+              }
+            })();
+        """.trimIndent()
+    }
+
     fun seekScript(videoId: String, seconds: Double): String {
         val safeId = videoId.replace("'", "")
         return """
