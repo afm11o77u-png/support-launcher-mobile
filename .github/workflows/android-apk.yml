@@ -35,10 +35,7 @@ jobs:
         run: npm run build
 
       - name: Build embedded web assets for Android
-        env:
-          VITE_BASE: ./
-          VITE_ANDROID_EMBED: "1"
-        run: npx vite build --outDir android/app/src/main/assets/web
+        run: npx vite build --mode android --outDir android/app/src/main/assets/web
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
