@@ -1,4 +1,5 @@
 import { registerSW } from "virtual:pwa-register";
+import { hasAndroidBridge, installAndroidBridge } from "./androidBridge";
 import { clearToken, readToken, requestAccessToken } from "./auth/gis";
 import {
   DEVICE_MOBILE,
@@ -38,7 +39,8 @@ import { renderSettings } from "./ui/settings";
 import { mountYouTube } from "./ui/youtube";
 import { h } from "./ui/dom";
 
-registerSW({ immediate: true });
+const isAndroid = hasAndroidBridge();
+if (!isAndroid) registerSW({ immediate: true });
 
 const app = document.querySelector<HTMLElement>("#app");
 if (!app) throw new Error("アプリの描画先がありません");
@@ -96,13 +98,20 @@ tabButtons.notes.addEventListener("click", () => showTab("notes"));
 tabButtons.guides.addEventListener("click", () => showTab("guides"));
 
 youtube.onBook((book) => saveShortcuts(book));
-notes.onChange((list) => saveNotes(list));
+notes.onChange((list) => {
+  saveNotes(list);
+  window.AndroidBridge?.onNotesChanged(JSON.stringify(list));
+});
 
 youtube.onPersist((force) => {
   void pushPlayback(force);
 });
 
 guides.onOpen((entry) => {
+  if (isAndroid) {
+    window.AndroidBridge?.onOpenGuide(entry.fileName);
+    return;
+  }
   void openGuide(entry.fileName);
 });
 
@@ -333,4 +342,13 @@ function errorText(error: unknown): string {
   return "同期に失敗しました。";
 }
 
-if (readToken()) void syncAll();
+if (isAndroid) {
+  document.body.classList.add("android-embed");
+  header.hidden = true;
+  status.hidden = true;
+  tabs.hidden = true;
+  showTab("notes");
+  installAndroidBridge({ notes, guides, showTab, saveNotes });
+} else if (readToken()) {
+  void syncAll();
+}

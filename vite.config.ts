@@ -1,10 +1,15 @@
 import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 
+const base = process.env.VITE_BASE || "/support-launcher-mobile/";
+const isAndroidEmbed = process.env.VITE_ANDROID_EMBED === "1";
+
 export default defineConfig({
-  base: "/support-launcher-mobile/",
-  plugins: [
-    VitePWA({
+  base,
+  plugins: isAndroidEmbed
+    ? []
+    : [
+        VitePWA({
       registerType: "autoUpdate",
       includeAssets: ["favicon.svg", "icons/icon-192.png", "icons/icon-512.png"],
       manifest: {

@@ -211,3 +211,6 @@ table.grid input { border: 0; border-radius: 0; min-width: 88px; background: tra
 .sheet { background: var(--elev); border-radius: 18px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 .help { color: var(--muted); font-size: 13px; line-height: 1.6; }
 .help ol { margin: 6px 0 0; padding-left: 18px; }
+body.android-embed { padding-bottom: 16px; }
+body.android-embed main { padding-top: 8px; }
+

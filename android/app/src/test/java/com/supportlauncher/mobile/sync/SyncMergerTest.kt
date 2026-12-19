@@ -1,0 +1,90 @@
+package com.supportlauncher.mobile.sync
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SyncMergerTest {
+    @Test
+    fun mergesNotesByUpdatedAtAndPreservesProtectedAndGridFields() {
+        val localArray = """
+            [
+              {
+                "id": "note-1",
+                "title": "Mobile Edit",
+                "body": "Updated",
+                "kind": "text",
+                "updatedAt": "2026-12-19T11:00:00Z",
+                "updatedBy": "android"
+              }
+            ]
+        """.trimIndent()
+
+        val remoteFile = """
+            {
+              "schemaVersion": 1,
+              "updatedAt": "2026-12-19T10:00:00Z",
+              "device": "pc",
+              "notes": [
+                {
+                  "id": "note-1",
+                  "title": "Old PC",
+                  "body": "Old",
+                  "kind": "text",
+                  "updatedAt": "2026-12-19T10:00:00Z",
+                  "updatedBy": "pc"
+                },
+                {
+                  "id": "note-2",
+                  "title": "Protected Grid",
+                  "kind": "grid",
+                  "grid": { "schemaVersion": 2, "rowCount": 2, "columnCount": 2, "cells": ["A","B","C","D"] },
+                  "protectedData": "encrypted-blob",
+                  "updatedAt": "2026-12-19T10:30:00Z",
+                  "updatedBy": "pc"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = SyncMerger.mergeNotes(localArray, remoteFile, "2026-12-19T11:05:00Z")
+        assertTrue(result.shouldUpload)
+        assertTrue(result.localChanged)
+
+        val merged = JSONArray(result.mergedArrayJson)
+        assertEquals(2, merged.length())
+
+        val map = (0 until merged.length()).associate { i ->
+            val o = merged.getJSONObject(i)
+            o.getString("id") to o
+        }
+        assertEquals("Mobile Edit", map["note-1"]!!.getString("title"))
+        assertEquals("encrypted-blob", map["note-2"]!!.getString("protectedData"))
+        assertEquals(2, map["note-2"]!!.getJSONObject("grid").getInt("rowCount"))
+    }
+
+    @Test
+    fun parsesAndMergesShortcutsWhileRespectingTombstones() {
+        val remote = """
+            {
+              "schemaVersion": 1,
+              "updatedAt": "2026-12-19T10:00:00Z",
+              "device": "pc",
+              "folders": [
+                { "id": "ysf-1", "parentId": "", "name": "Music", "order": 0, "deleted": false, "updatedAt": "2026-12-19T10:00:00Z" }
+              ],
+              "items": [
+                { "id": "ysi-1", "folderId": "ysf-1", "url": "https://m.youtube.com/watch?v=dQw4w9WgXcQ", "title": "Song", "order": 0, "deleted": false, "updatedAt": "2026-12-19T10:00:00Z" },
+                { "id": "ysi-2", "folderId": "ysf-1", "url": "https://m.youtube.com/@test", "title": "Deleted", "order": 1, "deleted": true, "updatedAt": "2026-12-19T10:00:00Z" }
+              ]
+            }
+        """.trimIndent()
+
+        val book = SyncMerger.parseShortcutBook(remote)
+        assertEquals(1, book.folders.size)
+        assertEquals(1, book.items.size)
+        assertEquals("Song", book.items[0].title)
+    }
+}

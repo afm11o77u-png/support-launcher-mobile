@@ -1,0 +1,667 @@
+package com.supportlauncher.mobile
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.view.View
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import androidx.webkit.WebViewAssetLoader
+import com.supportlauncher.mobile.auth.GoogleLoopbackOAuth
+import com.supportlauncher.mobile.data.SecurePrefs
+import com.supportlauncher.mobile.data.SyncCache
+import com.supportlauncher.mobile.databinding.ActivityMainBinding
+import com.supportlauncher.mobile.drive.GoogleDriveClient
+import com.supportlauncher.mobile.sync.AndroidReleaseInfo
+import com.supportlauncher.mobile.sync.PlaybackResumeEvaluator
+import com.supportlauncher.mobile.sync.PlaybackState
+import com.supportlauncher.mobile.sync.SyncMerger
+import com.supportlauncher.mobile.sync.YouTubeUrlParser
+import com.supportlauncher.mobile.update.AppUpdater
+import com.supportlauncher.mobile.update.InstallResult
+import com.supportlauncher.mobile.update.UpdateCheckResult
+import com.supportlauncher.mobile.youtube.YouTubeJsObserver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import org.json.JSONObject
+import java.time.Instant
+import java.util.concurrent.TimeUnit
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+    private lateinit var prefs: SecurePrefs
+    private lateinit var cache: SyncCache
+    private lateinit var oauth: GoogleLoopbackOAuth
+    private lateinit var drive: GoogleDriveClient
+    private lateinit var updater: AppUpdater
+
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .build()
+
+    private var activeTabId: Int = R.id.nav_youtube
+    private var webReady: Boolean = false
+    private var syncing: Boolean = false
+
+    private var currentVideoId: String = ""
+    private var currentTitle: String = ""
+    private var currentPositionSeconds: Double = 0.0
+    private var currentPaused: Boolean = true
+    private var currentUrl: String = ""
+    private var lastSyncedVideoKey: String = ""
+
+    private var pendingResumeCandidate: PlaybackState? = null
+    private var pendingResumeSeek: PlaybackState? = null
+    private var availableRelease: AndroidReleaseInfo? = null
+
+    private var customView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        prefs = SecurePrefs(this)
+        cache = SyncCache(this)
+        oauth = GoogleLoopbackOAuth(prefs, httpClient)
+        drive = GoogleDriveClient(httpClient) { oauth.getValidAccessToken() }
+        updater = AppUpdater(httpClient)
+
+        setupYoutubeWebView()
+        setupAppWebView()
+        setupUiListeners()
+        setupBackNavigation()
+        refreshSettingsUi()
+
+        if (prefs.isSignedIn()) {
+            syncAll(silent = true)
+        }
+        checkAppUpdate(auto = true)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (currentVideoId.isNotBlank()) {
+            persistCurrentPlayback(forceUpload = true)
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupYoutubeWebView() {
+        val wv = binding.youtubeWebView
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        }
+
+        wv.addJavascriptInterface(YouTubeNativeBridge(), "YouTubeNativeBridge")
+
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val url = request?.url?.toString().orEmpty()
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    if (YouTubeUrlParser.isYouTubeHost(url) || url.contains("accounts.google.") || url.contains("consent.youtube.")) {
+                        return false
+                    }
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                    return true
+                }
+                return true
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                view?.evaluateJavascript(YouTubeJsObserver.OBSERVER_SCRIPT, null)
+                val seekTarget = pendingResumeSeek
+                if (seekTarget != null && url != null && YouTubeUrlParser.extractVideoId(url) == seekTarget.videoId) {
+                    view?.evaluateJavascript(YouTubeJsObserver.seekScript(seekTarget.videoId, seekTarget.positionSeconds), null)
+                    pendingResumeSeek = null
+                }
+            }
+        }
+
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (customView != null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                customView = view
+                customViewCallback = callback
+                binding.fullscreenContainer.addView(view)
+                binding.fullscreenContainer.visibility = View.VISIBLE
+                binding.mainLayout.visibility = View.GONE
+            }
+
+            override fun onHideCustomView() {
+                binding.fullscreenContainer.removeAllViews()
+                binding.fullscreenContainer.visibility = View.GONE
+                binding.mainLayout.visibility = View.VISIBLE
+                customView = null
+                customViewCallback?.onCustomViewHidden()
+                customViewCallback = null
+            }
+        }
+
+        wv.loadUrl("https://m.youtube.com/")
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupAppWebView() {
+        val assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
+        val wv = binding.appWebView
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+        }
+
+        wv.addJavascriptInterface(AppWebBridge(), "AndroidBridge")
+
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?,
+            ): WebResourceResponse? {
+                val url = request?.url ?: return null
+                return assetLoader.shouldInterceptRequest(url)
+            }
+        }
+
+        wv.loadUrl("https://appassets.androidplatform.net/assets/web/index.html")
+    }
+
+    private fun setupUiListeners() {
+        binding.bottomNav.setOnItemSelectedListener { item ->
+            switchTab(item.itemId)
+            true
+        }
+
+        binding.btnShortcuts.setOnClickListener { showShortcutsDialog() }
+        binding.btnYoutubeSync.setOnClickListener { syncAll(silent = false) }
+        binding.btnWebSync.setOnClickListener { syncAll(silent = false) }
+
+        binding.resumePopupCard.setOnClickListener {
+            val candidate = pendingResumeCandidate ?: return@setOnClickListener
+            prefs.lastAppliedRemoteAt = candidate.updatedAt
+            pendingResumeCandidate = null
+            binding.resumePopupCard.visibility = View.GONE
+            resumeVideoInWebView(candidate)
+        }
+
+        binding.btnDismissResume.setOnClickListener {
+            val candidate = pendingResumeCandidate
+            if (candidate != null) {
+                prefs.lastAppliedRemoteAt = candidate.updatedAt
+            }
+            pendingResumeCandidate = null
+            binding.resumePopupCard.visibility = View.GONE
+        }
+
+        binding.btnSaveSettings.setOnClickListener {
+            saveSettingsFromUi()
+            Toast.makeText(this, "設定を保存しました", Toast.LENGTH_SHORT).show()
+            refreshSettingsUi()
+        }
+
+        binding.btnSignIn.setOnClickListener {
+            saveSettingsFromUi()
+            binding.btnSignIn.isEnabled = false
+            binding.tvAuthStatus.text = "Google サインインを開いています…"
+            lifecycleScope.launch {
+                try {
+                    oauth.signInWithCustomTabs(this@MainActivity)
+                    refreshSettingsUi()
+                    Toast.makeText(this@MainActivity, "Google にサインインしました", Toast.LENGTH_SHORT).show()
+                    syncAll(silent = false)
+                } catch (e: Exception) {
+                    binding.tvAuthStatus.text = e.message ?: "サインインに失敗しました"
+                } finally {
+                    binding.btnSignIn.isEnabled = true
+                }
+            }
+        }
+
+        binding.btnSignOut.setOnClickListener {
+            prefs.clearTokens()
+            drive.invalidateCache()
+            refreshSettingsUi()
+            Toast.makeText(this, "サインアウトしました", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnCheckUpdate.setOnClickListener {
+            checkAppUpdate(auto = false)
+        }
+
+        binding.btnInstallUpdate.setOnClickListener {
+            val release = availableRelease ?: return@setOnClickListener
+            binding.btnInstallUpdate.isEnabled = false
+            binding.tvUpdateStatus.text = "APK をダウンロードしています…"
+            lifecycleScope.launch {
+                when (val result = updater.downloadAndInstall(this@MainActivity, release.apkUrl)) {
+                    InstallResult.LaunchedInstaller -> {
+                        binding.tvUpdateStatus.text = "インストーラーを開きました。"
+                    }
+                    InstallResult.NeedsUnknownSourcesPermission -> {
+                        binding.tvUpdateStatus.text = "「不明なアプリのインストールを許可」を有効にして、もう一度「アップデート」を押してください。"
+                    }
+                    is InstallResult.Error -> {
+                        binding.tvUpdateStatus.text = result.message
+                    }
+                }
+                binding.btnInstallUpdate.isEnabled = true
+            }
+        }
+    }
+
+    private fun setupBackNavigation() {
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    if (customView != null) {
+                        binding.youtubeWebView.webChromeClient?.onHideCustomView()
+                        return
+                    }
+                    if (activeTabId == R.id.nav_youtube && binding.youtubeWebView.canGoBack()) {
+                        binding.youtubeWebView.goBack()
+                        return
+                    }
+                    if ((activeTabId == R.id.nav_notes || activeTabId == R.id.nav_guides) && binding.appWebView.canGoBack()) {
+                        binding.appWebView.goBack()
+                        return
+                    }
+                    finish()
+                }
+            },
+        )
+    }
+
+    private fun switchTab(tabId: Int) {
+        activeTabId = tabId
+        binding.youtubeContainer.visibility = if (tabId == R.id.nav_youtube) View.VISIBLE else View.GONE
+        binding.webContainer.visibility = if (tabId == R.id.nav_notes || tabId == R.id.nav_guides) View.VISIBLE else View.GONE
+        binding.settingsContainer.visibility = if (tabId == R.id.nav_settings) View.VISIBLE else View.GONE
+
+        if (tabId == R.id.nav_notes || tabId == R.id.nav_guides) {
+            val webTab = if (tabId == R.id.nav_notes) "notes" else "guides"
+            binding.tvWebTabTitle.text = if (tabId == R.id.nav_notes) "メモ" else "手順書"
+            if (webReady) {
+                binding.appWebView.evaluateJavascript("window.__slmAndroid?.setTab('$webTab')", null)
+            }
+        }
+        if (tabId == R.id.nav_settings) {
+            refreshSettingsUi()
+        }
+    }
+
+    private fun saveSettingsFromUi() {
+        val prevId = prefs.clientId
+        val newId = binding.etClientId.text?.toString().orEmpty().trim()
+        prefs.clientId = newId
+        prefs.clientSecret = binding.etClientSecret.text?.toString().orEmpty().trim()
+        prefs.folderName = binding.etFolderName.text?.toString().orEmpty().trim()
+        if (prevId != newId) {
+            prefs.clearTokens()
+            drive.invalidateCache()
+        }
+    }
+
+    private fun refreshSettingsUi() {
+        if (binding.etClientId.text.isNullOrEmpty() && prefs.clientId.isNotBlank()) {
+            binding.etClientId.setText(prefs.clientId)
+        }
+        if (binding.etClientSecret.text.isNullOrEmpty() && prefs.clientSecret.isNotBlank()) {
+            binding.etClientSecret.setText(prefs.clientSecret)
+        }
+        if (binding.etFolderName.text.isNullOrEmpty()) {
+            binding.etFolderName.setText(prefs.folderName)
+        }
+
+        val signedIn = prefs.isSignedIn()
+        binding.btnSignOut.visibility = if (signedIn) View.VISIBLE else View.GONE
+        binding.tvAuthStatus.text = when {
+            signedIn -> "サインイン済み（リフレッシュトークン保持中）"
+            prefs.hasCredentials() -> "未サインインです。「Google サインイン」を押してください。"
+            else -> "OAuth クライアント ID とシークレットを入力してください。"
+        }
+        binding.tvCurrentVersion.text = "現在のバージョン: v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})"
+    }
+
+    private fun resumeVideoInWebView(state: PlaybackState) {
+        pendingResumeSeek = state
+        if (currentVideoId == state.videoId) {
+            binding.youtubeWebView.evaluateJavascript(
+                YouTubeJsObserver.seekScript(state.videoId, state.positionSeconds),
+                null,
+            )
+            pendingResumeSeek = null
+        } else {
+            binding.youtubeWebView.loadUrl(YouTubeUrlParser.buildMobileUrl(state.videoId, state.positionSeconds))
+        }
+    }
+
+    private fun showShortcutsDialog() {
+        val book = SyncMerger.parseShortcutBook(cache.readShortcuts())
+        if (book.items.isEmpty()) {
+            Toast.makeText(this, "ショートカットがありません。同期を実行してください。", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val folderNames = book.folders.associate { it.id to it.name }
+        val labels = book.items.map { item ->
+            val folder = folderNames[item.folderId]
+            if (folder.isNullOrBlank()) item.title.ifBlank { item.url }
+            else "[$folder] ${item.title.ifBlank { item.url }}"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("YouTube ショートカット")
+            .setItems(labels) { _, which ->
+                val url = book.items[which].url
+                if (url.isNotBlank()) {
+                    binding.youtubeWebView.loadUrl(url)
+                }
+            }
+            .setNegativeButton("閉じる", null)
+            .show()
+    }
+
+    private fun persistPlayback(
+        videoId: String,
+        title: String,
+        positionSeconds: Double,
+        url: String,
+        forceUpload: Boolean,
+    ) {
+        if (videoId.isBlank()) return
+        val now = Instant.now().toString()
+        val state = PlaybackState(
+            schemaVersion = 1,
+            videoId = videoId,
+            title = title,
+            positionSeconds = positionSeconds,
+            updatedAt = now,
+            device = PlaybackResumeEvaluator.LOCAL_DEVICE,
+            url = url.ifBlank { YouTubeUrlParser.buildMobileUrl(videoId) },
+        )
+        cache.writeYoutubeState(PlaybackResumeEvaluator.toJson(state))
+        prefs.lastLocalSavedAt = now
+
+        if (!forceUpload || !prefs.isSignedIn()) return
+        lifecycleScope.launch {
+            runCatching {
+                val folder = prefs.folderName
+                val remoteRaw = drive.readRootFile(folder, "youtube-state.json")
+                val remote = PlaybackResumeEvaluator.parsePlaybackState(remoteRaw)
+                if (PlaybackResumeEvaluator.shouldUploadPlayback(state, remote)) {
+                    drive.writeRootFile(folder, "youtube-state.json", PlaybackResumeEvaluator.toJson(state))
+                }
+            }
+        }
+    }
+
+    private fun persistCurrentPlayback(forceUpload: Boolean) {
+        persistPlayback(currentVideoId, currentTitle, currentPositionSeconds, currentUrl, forceUpload)
+    }
+
+    private fun syncAll(silent: Boolean) {
+        if (syncing) return
+        if (!prefs.isSignedIn()) {
+            if (!silent) {
+                Toast.makeText(this, "設定タブから Google にサインインしてください", Toast.LENGTH_SHORT).show()
+                binding.bottomNav.selectedItemId = R.id.nav_settings
+            }
+            return
+        }
+        syncing = true
+        setSyncStatus("同期中…")
+        val folder = prefs.folderName
+        val now = Instant.now().toString()
+
+        lifecycleScope.launch {
+            val errors = mutableListOf<String>()
+            try {
+                // 1. YouTube playback state
+                runCatching {
+                    val local = PlaybackResumeEvaluator.parsePlaybackState(cache.readYoutubeState())
+                    val remoteRaw = drive.readRootFile(folder, "youtube-state.json")
+                    val remote = PlaybackResumeEvaluator.parsePlaybackState(remoteRaw)
+                    if (PlaybackResumeEvaluator.shouldShowResumePopup(
+                            remote = remote,
+                            currentVideoId = currentVideoId.ifBlank { null },
+                            currentPositionSeconds = currentPositionSeconds,
+                            lastLocalSavedAt = prefs.lastLocalSavedAt,
+                            lastAppliedRemoteAt = prefs.lastAppliedRemoteAt,
+                        )
+                    ) {
+                        showResumePopup(remote!!)
+                    } else if (local != null && PlaybackResumeEvaluator.shouldUploadPlayback(local, remote)) {
+                        drive.writeRootFile(folder, "youtube-state.json", PlaybackResumeEvaluator.toJson(local))
+                    }
+                }.onFailure { errors.add(it.message ?: "再生位置の同期に失敗") }
+
+                // 2. YouTube shortcuts
+                runCatching {
+                    val remoteShortcuts = drive.readRootFile(folder, "youtube-shortcuts.json")
+                    val merged = SyncMerger.mergeShortcuts(cache.readShortcuts(), remoteShortcuts, now)
+                    cache.writeShortcuts(merged.filePayloadJson)
+                    if (merged.shouldUpload) {
+                        drive.writeRootFile(folder, "youtube-shortcuts.json", merged.filePayloadJson)
+                    }
+                }.onFailure { errors.add(it.message ?: "ショートカットの同期に失敗") }
+
+                // 3. Notes
+                runCatching {
+                    val webNotesJson = readWebNotesJson() ?: cache.readNotesArray()
+                    val remoteNotes = drive.readRootFile(folder, "notes.json")
+                    val merged = SyncMerger.mergeNotes(webNotesJson, remoteNotes, now)
+                    cache.writeNotesArray(merged.mergedArrayJson)
+                    if (merged.shouldUpload) {
+                        drive.writeRootFile(folder, "notes.json", merged.filePayloadJson)
+                    }
+                    pushNotesToWebView(merged.mergedArrayJson)
+                }.onFailure { errors.add(it.message ?: "メモの同期に失敗") }
+
+                // 4. Guides index
+                runCatching {
+                    val indexJson = drive.readGuideIndex(folder)
+                    if (!indexJson.isNullOrBlank()) {
+                        cache.writeGuideIndex(indexJson)
+                        pushGuideIndexToWebView(indexJson)
+                    }
+                }.onFailure { errors.add(it.message ?: "手順書の同期に失敗") }
+
+                setSyncStatus(if (errors.isEmpty()) "同期完了" else errors.first())
+            } finally {
+                syncing = false
+            }
+        }
+    }
+
+    private fun showResumePopup(remote: PlaybackState) {
+        pendingResumeCandidate = remote
+        binding.tvResumeTitle.text = remote.title.ifBlank { remote.videoId }
+        binding.tvResumePosition.text = "${YouTubeUrlParser.formatPosition(remote.positionSeconds)} ・ タップして再生"
+        binding.resumePopupCard.visibility = View.VISIBLE
+    }
+
+    private fun setSyncStatus(text: String) {
+        binding.tvYoutubeStatus.text = text
+        binding.tvWebSyncStatus.text = text
+    }
+
+    private suspend fun readWebNotesJson(): String? = withContext(Dispatchers.Main) {
+        if (!webReady) return@withContext null
+        kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+            binding.appWebView.evaluateJavascript("window.__slmAndroid?.getNotesJson() ?? ''") { raw ->
+                val decoded = decodeJsString(raw)
+                cont.resume(decoded.takeIf { it.isNotBlank() && it != "null" }, null)
+            }
+        }
+    }
+
+    private fun pushNotesToWebView(notesArrayJson: String) {
+        if (!webReady) return
+        val quoted = JSONObject.quote(notesArrayJson)
+        binding.appWebView.post {
+            binding.appWebView.evaluateJavascript("window.__slmAndroid?.setNotes($quoted)", null)
+        }
+    }
+
+    private fun pushGuideIndexToWebView(indexJson: String) {
+        if (!webReady) return
+        val quoted = JSONObject.quote(indexJson)
+        binding.appWebView.post {
+            binding.appWebView.evaluateJavascript("window.__slmAndroid?.setGuideEntries($quoted)", null)
+        }
+    }
+
+    private fun checkAppUpdate(auto: Boolean) {
+        if (!auto) {
+            binding.tvUpdateStatus.text = "更新を確認しています…"
+        }
+        lifecycleScope.launch {
+            when (val result = updater.checkForUpdate()) {
+                is UpdateCheckResult.Available -> {
+                    availableRelease = result.release
+                    binding.btnInstallUpdate.visibility = View.VISIBLE
+                    binding.tvUpdateStatus.text = "新しいバージョン v${result.release.versionName} が利用可能です。\n${result.release.releaseNotes}".trim()
+                    if (auto) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "新しいバージョン v${result.release.versionName} があります（設定から更新できます）",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    availableRelease = null
+                    binding.btnInstallUpdate.visibility = View.GONE
+                    if (!auto) {
+                        binding.tvUpdateStatus.text = "最新バージョン (v${result.currentVersionName}) です。"
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    if (!auto) {
+                        binding.tvUpdateStatus.text = result.message
+                    }
+                }
+            }
+        }
+    }
+
+    private fun decodeJsString(raw: String?): String {
+        if (raw.isNullOrBlank() || raw == "null") return ""
+        return runCatching { JSONObject("{\"v\":$raw}").optString("v", "") }.getOrDefault("")
+    }
+
+    inner class YouTubeNativeBridge {
+        @JavascriptInterface
+        fun onPlayerState(
+            videoId: String,
+            title: String,
+            positionSeconds: Double,
+            paused: Boolean,
+            url: String,
+            reason: String,
+        ) {
+            runOnUiThread {
+                val prevVid = currentVideoId
+                val prevTitle = currentTitle
+                val prevPos = currentPositionSeconds
+                val prevUrl = currentUrl
+                currentVideoId = videoId
+                currentTitle = title
+                currentPositionSeconds = positionSeconds
+                currentPaused = paused
+                currentUrl = url
+
+                if (videoId.isNotBlank() && (reason == "pause" || reason == "ended" || reason == "background")) {
+                    persistCurrentPlayback(forceUpload = true)
+                } else if (reason == "navigate" && prevVid.isNotBlank() && prevVid != videoId) {
+                    val key = "$prevVid:${prevPos.toInt()}"
+                    if (key != lastSyncedVideoKey) {
+                        lastSyncedVideoKey = key
+                        persistPlayback(prevVid, prevTitle, prevPos, prevUrl, forceUpload = true)
+                    }
+                }
+            }
+        }
+    }
+
+    inner class AppWebBridge {
+        @JavascriptInterface
+        fun onWebReady() {
+            runOnUiThread {
+                webReady = true
+                cache.readNotesArray()?.let { pushNotesToWebView(it) }
+                cache.readGuideIndex()?.let { pushGuideIndexToWebView(it) }
+                if (activeTabId == R.id.nav_notes || activeTabId == R.id.nav_guides) {
+                    val tab = if (activeTabId == R.id.nav_notes) "notes" else "guides"
+                    binding.appWebView.evaluateJavascript("window.__slmAndroid?.setTab('$tab')", null)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onNotesChanged(notesJson: String) {
+            cache.writeNotesArray(notesJson)
+        }
+
+        @JavascriptInterface
+        fun onOpenGuide(fileName: String) {
+            lifecycleScope.launch {
+                var docJson = cache.readGuideFile(fileName)
+                var errorMsg: String? = null
+                if (prefs.isSignedIn()) {
+                    runCatching {
+                        drive.readGuideFile(prefs.folderName, fileName)
+                    }.onSuccess { fetched ->
+                        if (!fetched.isNullOrBlank()) {
+                            docJson = fetched
+                            cache.writeGuideFile(fileName, fetched)
+                        }
+                    }.onFailure { err ->
+                        if (docJson == null) errorMsg = err.message
+                    }
+                } else if (docJson == null) {
+                    errorMsg = "オフラインキャッシュに手順書がありません。設定からサインインして同期してください。"
+                }
+
+                val qDoc = if (docJson != null) JSONObject.quote(docJson) else "null"
+                val qErr = if (errorMsg != null) JSONObject.quote(errorMsg) else "null"
+                withContext(Dispatchers.Main) {
+                    binding.appWebView.evaluateJavascript("window.__slmAndroid?.showGuideDocument($qDoc, $qErr)", null)
+                }
+            }
+        }
+    }
+}

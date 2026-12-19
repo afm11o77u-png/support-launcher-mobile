@@ -1,0 +1,244 @@
+package com.supportlauncher.mobile.auth
+
+import android.content.Context
+import android.net.Uri
+import android.util.Base64
+import androidx.browser.customtabs.CustomTabsIntent
+import com.supportlauncher.mobile.data.SecurePrefs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.FormBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.SocketTimeoutException
+import java.net.URLDecoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+
+class OAuthException(message: String) : Exception(message)
+
+class GoogleLoopbackOAuth(
+    private val prefs: SecurePrefs,
+    private val httpClient: OkHttpClient,
+) {
+    suspend fun signInWithCustomTabs(context: Context): Unit = withContext(Dispatchers.IO) {
+        val clientId = prefs.clientId
+        val clientSecret = prefs.clientSecret
+        if (clientId.isBlank() || clientSecret.isBlank()) {
+            throw OAuthException("設定画面で OAuth クライアント ID とクライアント シークレットを保存してください。")
+        }
+
+        val codeVerifier = randomBase64Url(48)
+        val codeChallenge = sha256Base64Url(codeVerifier)
+        val expectedState = randomBase64Url(24)
+
+        val serverSocket = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        serverSocket.soTimeout = 180_000
+        val port = serverSocket.localPort
+        val redirectUri = "http://127.0.0.1:$port"
+
+        val authUrl = Uri.parse("https://accounts.google.com/o/oauth2/v2/auth")
+            .buildUpon()
+            .appendQueryParameter("client_id", clientId)
+            .appendQueryParameter("redirect_uri", redirectUri)
+            .appendQueryParameter("response_type", "code")
+            .appendQueryParameter("scope", DRIVE_FILE_SCOPE)
+            .appendQueryParameter("code_challenge", codeChallenge)
+            .appendQueryParameter("code_challenge_method", "S256")
+            .appendQueryParameter("state", expectedState)
+            .appendQueryParameter("access_type", "offline")
+            .appendQueryParameter("prompt", "consent")
+            .build()
+
+        withContext(Dispatchers.Main) {
+            val customTabs = CustomTabsIntent.Builder().setShowTitle(true).build()
+            customTabs.launchUrl(context, authUrl)
+        }
+
+        val authCode = try {
+            waitForAuthCode(serverSocket, expectedState)
+        } finally {
+            runCatching { serverSocket.close() }
+        }
+
+        exchangeCodeForTokens(
+            clientId = clientId,
+            clientSecret = clientSecret,
+            code = authCode,
+            codeVerifier = codeVerifier,
+            redirectUri = redirectUri,
+        )
+    }
+
+    suspend fun getValidAccessToken(): String = withContext(Dispatchers.IO) {
+        val current = prefs.accessToken
+        if (!current.isNullOrBlank() && prefs.tokenExpiresAtMs > System.currentTimeMillis() + 60_000L) {
+            return@withContext current
+        }
+        val refresh = prefs.refreshToken
+            ?: throw OAuthException("Google ドライブにサインインしていません。設定画面からサインインしてください。")
+        val clientId = prefs.clientId
+        val clientSecret = prefs.clientSecret
+        if (clientId.isBlank() || clientSecret.isBlank()) {
+            throw OAuthException("OAuth クライアント ID / シークレットが未設定です。")
+        }
+        refreshAccessToken(clientId, clientSecret, refresh)
+    }
+
+    private fun waitForAuthCode(serverSocket: ServerSocket, expectedState: String): String {
+        while (true) {
+            val socket = try {
+                serverSocket.accept()
+            } catch (_: SocketTimeoutException) {
+                throw OAuthException("Google サインインがタイムアウトしました。もう一度お試しください。")
+            }
+            socket.use { client ->
+                val reader = BufferedReader(InputStreamReader(client.getInputStream(), Charsets.UTF_8))
+                val requestLine = reader.readLine().orEmpty()
+                val path = requestLine.split(' ').getOrNull(1).orEmpty()
+                if (path.startsWith("/favicon.ico")) {
+                    writeHttpResponse(client.getOutputStream(), 404, "Not Found")
+                    return@use
+                }
+                val query = path.substringAfter('?', "")
+                val params = parseQuery(query)
+                val error = params["error"]
+                if (!error.isNullOrBlank()) {
+                    writeHtmlResponse(client.getOutputStream(), "認証がキャンセルされました（$error）。アプリに戻ってください。")
+                    throw OAuthException("Google サインインがキャンセルまたは拒否されました: $error")
+                }
+                val state = params["state"]
+                val code = params["code"]
+                if (state != expectedState || code.isNullOrBlank()) {
+                    writeHtmlResponse(client.getOutputStream(), "認証パラメータが不正です。アプリに戻ってやり直してください。")
+                    throw OAuthException("認証レスポンスの検証に失敗しました。")
+                }
+                writeHtmlResponse(
+                    client.getOutputStream(),
+                    "Google ドライブとの連携が完了しました。このタブを閉じてアプリに戻ってください。",
+                )
+                return code
+            }
+        }
+    }
+
+    private fun exchangeCodeForTokens(
+        clientId: String,
+        clientSecret: String,
+        code: String,
+        codeVerifier: String,
+        redirectUri: String,
+    ) {
+        val body = FormBody.Builder()
+            .add("client_id", clientId)
+            .add("client_secret", clientSecret)
+            .add("code", code)
+            .add("code_verifier", codeVerifier)
+            .add("redirect_uri", redirectUri)
+            .add("grant_type", "authorization_code")
+            .build()
+
+        val responseObj = executeTokenRequest(body)
+        val access = responseObj.optString("access_token", "")
+        if (access.isBlank()) {
+            throw OAuthException("アクセストークンの取得に失敗しました。")
+        }
+        val refresh = responseObj.optString("refresh_token", "")
+        val expiresIn = responseObj.optLong("expires_in", 3600L)
+        prefs.accessToken = access
+        if (refresh.isNotBlank()) prefs.refreshToken = refresh
+        prefs.tokenExpiresAtMs = System.currentTimeMillis() + expiresIn * 1000L
+    }
+
+    private fun refreshAccessToken(clientId: String, clientSecret: String, refreshToken: String): String {
+        val body = FormBody.Builder()
+            .add("client_id", clientId)
+            .add("client_secret", clientSecret)
+            .add("refresh_token", refreshToken)
+            .add("grant_type", "refresh_token")
+            .build()
+        val responseObj = executeTokenRequest(body)
+        val access = responseObj.optString("access_token", "")
+        if (access.isBlank()) {
+            prefs.clearTokens()
+            throw OAuthException("トークンの更新に失敗しました。設定画面から再サインインしてください。")
+        }
+        val expiresIn = responseObj.optLong("expires_in", 3600L)
+        prefs.accessToken = access
+        prefs.tokenExpiresAtMs = System.currentTimeMillis() + expiresIn * 1000L
+        return access
+    }
+
+    private fun executeTokenRequest(formBody: FormBody): JSONObject {
+        val request = Request.Builder()
+            .url("https://oauth2.googleapis.com/token")
+            .post(formBody)
+            .build()
+        httpClient.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
+            if (!response.isSuccessful) {
+                val msg = json.optString("error_description").ifBlank { json.optString("error", "HTTP ${response.code}") }
+                if (json.optString("error") == "invalid_grant") {
+                    prefs.clearTokens()
+                }
+                throw OAuthException("Google 認証エラー: $msg")
+            }
+            return json
+        }
+    }
+
+    private fun writeHttpResponse(out: java.io.OutputStream, status: Int, text: String) {
+        val payload = "HTTP/1.1 $status OK\r\nContent-Type: text/plain; charset=UTF-8\r\nConnection: close\r\n\r\n$text"
+        out.write(payload.toByteArray(Charsets.UTF_8))
+        out.flush()
+    }
+
+    private fun writeHtmlResponse(out: java.io.OutputStream, message: String) {
+        val html = """
+            <!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>サポートランチャー</title>
+            <style>body{font-family:sans-serif;background:#0e1412;color:#f0fdfa;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;}
+            .card{background:#16201d;border:1px solid #293b35;border-radius:14px;padding:24px;max-width:420px;line-height:1.6;}</style>
+            </head><body><div class="card"><h2>サポートランチャー</h2><p>$message</p></div></body></html>
+        """.trimIndent()
+        val bytes = html.toByteArray(Charsets.UTF_8)
+        val header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+        out.write(header.toByteArray(Charsets.UTF_8))
+        out.write(bytes)
+        out.flush()
+    }
+
+    private fun parseQuery(query: String): Map<String, String> {
+        if (query.isBlank()) return emptyMap()
+        val map = linkedMapOf<String, String>()
+        for (pair in query.split('&')) {
+            val idx = pair.indexOf('=')
+            if (idx <= 0) continue
+            val k = URLDecoder.decode(pair.substring(0, idx), Charsets.UTF_8)
+            val v = URLDecoder.decode(pair.substring(idx + 1), Charsets.UTF_8)
+            map[k] = v
+        }
+        return map
+    }
+
+    private fun randomBase64Url(numBytes: Int): String {
+        val bytes = ByteArray(numBytes)
+        SecureRandom().nextBytes(bytes)
+        return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
+    private fun sha256Base64Url(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.US_ASCII))
+        return Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
+    companion object {
+        const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+    }
+}

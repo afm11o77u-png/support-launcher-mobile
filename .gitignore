@@ -7,3 +7,15 @@ dev-dist
 *.local
 .DS_Store
 *.log
+*.jks
+*.keystore
+*.apk
+*.aab
+keystore.properties
+latest-android.json
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/web/
+
