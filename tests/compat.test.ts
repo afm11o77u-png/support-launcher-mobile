@@ -4,7 +4,9 @@ import { childFileQuery, escapeDriveQuery, rootFolderQuery } from "../src/domain
 import { coerceBlockType, coerceCallout, lookupGuideImage, parseGuideDocument, parseGuideIndex } from "../src/domain/guides";
 import { columnHeader, emptyGrid, getCell, insertColumn, setCell } from "../src/domain/grid";
 import {
+  createNote,
   mergeNotes,
+  normalizeNoteScope,
   noteContentHash,
   parseNotesJson,
   serializeNotesDocument,
@@ -38,6 +40,7 @@ function note(partial: Partial<Note> & { id: string }): Note {
     title: "",
     body: "",
     kind: "text",
+    scope: "personal",
     boxes: [],
     category: "",
     tags: [],
@@ -244,6 +247,47 @@ describe("notes merge", () => {
   it("refuses to overwrite a corrupt notes.json", () => {
     const plan = planNotesSync([note({ id: "n1", body: "local" })], "{", t0);
     expect(plan.ok).toBe(false);
+  });
+
+  it("normalizes scope, hashes it, creates scoped notes, and syncs scope changes", () => {
+    expect(normalizeNoteScope(undefined)).toBe("personal");
+    expect(normalizeNoteScope("")).toBe("personal");
+    expect(normalizeNoteScope("other")).toBe("personal");
+    expect(normalizeNoteScope("work")).toBe("work");
+
+    const parsed = parseNotesJson(
+      JSON.stringify({
+        schemaVersion: 1,
+        notes: [
+          { id: "n-legacy", title: "Legacy", body: "", kind: "text", updatedAt: t0 },
+          { id: "n-empty", title: "Empty", body: "", kind: "text", scope: "", updatedAt: t0 },
+          { id: "n-unknown", title: "Unknown", body: "", kind: "text", scope: "team", updatedAt: t0 },
+          { id: "n-work", title: "Work", body: "", kind: "text", scope: "work", updatedAt: t0 },
+        ],
+      }),
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.notes.map((entry) => entry.scope)).toEqual(["personal", "personal", "personal", "work"]);
+    expect(parsed.notes[3].extras?.scope).toBeUndefined();
+
+    const personal = note({ id: "s1", title: "Same", scope: "personal", updatedAt: t0 });
+    const work = note({ id: "s1", title: "Same", scope: "work", updatedAt: t1 });
+    expect(noteContentHash(personal)).not.toBe(noteContentHash(work));
+    expect(noteContentHash({ ...personal, scope: "" as Note["scope"] })).toBe(noteContentHash(personal));
+
+    const createdDefault = createNote("text", [], t0);
+    const createdWork = createNote("grid", [createdDefault], t0, "mobile", "work");
+    expect(createdDefault.scope).toBe("personal");
+    expect(createdWork.scope).toBe("work");
+
+    const remoteJson = serializeNotesDocument([personal], t0, "pc");
+    const plan = planNotesSync([work], remoteJson, t1);
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.conflictsResolved).toBe(1);
+    expect(plan.merged[0].scope).toBe("work");
+    expect(plan.uploadJson).toContain('"scope": "work"');
   });
 });
 

@@ -145,6 +145,29 @@ textarea { min-height: 180px; resize: vertical; line-height: 1.5; }
 }
 .chips { display: flex; gap: 6px; overflow: auto; }
 .chip.active { background: var(--accent); color: var(--accent-ink); }
+.scope-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  background: var(--elev);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.scope-tab {
+  border: 0;
+  border-radius: 10px;
+  min-height: 40px;
+  padding: 0 12px;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 600;
+}
+.scope-tab.active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 700;
+}
 
 .editor-bar, .subbar {
   display: flex;

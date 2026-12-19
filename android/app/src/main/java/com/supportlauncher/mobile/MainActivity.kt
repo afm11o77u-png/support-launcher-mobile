@@ -61,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     private var activeTabId: Int = R.id.nav_youtube
     private var webReady: Boolean = false
     private var syncing: Boolean = false
+    private var refreshingGuides: Boolean = false
 
     private var currentVideoId: String = ""
     private var currentTitle: String = ""
@@ -333,6 +334,9 @@ class MainActivity : AppCompatActivity() {
                 binding.appWebView.evaluateJavascript("window.__slmAndroid?.setTab('$webTab')", null)
             }
         }
+        if (tabId == R.id.nav_guides && prefs.isSignedIn()) {
+            refreshGuideIndexFromCloud()
+        }
         if (tabId == R.id.nav_settings) {
             refreshSettingsUi()
         }
@@ -521,6 +525,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun refreshGuideIndexFromCloud() {
+        if (!prefs.isSignedIn() || refreshingGuides || syncing) return
+        refreshingGuides = true
+        setSyncStatus("手順書を確認中…")
+        val folder = prefs.folderName
+        lifecycleScope.launch {
+            try {
+                runCatching { drive.readGuideIndex(folder) }
+                    .onSuccess { indexJson ->
+                        if (!indexJson.isNullOrBlank()) {
+                            cache.writeGuideIndex(indexJson)
+                            pushGuideIndexToWebView(indexJson)
+                            setSyncStatus("手順書を更新しました")
+                        } else {
+                            setSyncStatus("同期完了")
+                        }
+                    }
+                    .onFailure { err ->
+                        setSyncStatus(err.message ?: "手順書の取得に失敗")
+                    }
+            } finally {
+                refreshingGuides = false
+            }
+        }
+    }
+
     private fun showResumePopup(remote: PlaybackState) {
         pendingResumeCandidate = remote
         binding.tvResumeTitle.text = remote.title.ifBlank { remote.videoId }
@@ -649,6 +679,15 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun onNotesChanged(notesJson: String) {
             cache.writeNotesArray(notesJson)
+        }
+
+        @JavascriptInterface
+        fun onRequestSync() {
+            runOnUiThread {
+                if (prefs.isSignedIn()) {
+                    syncAll(silent = true)
+                }
+            }
         }
 
         @JavascriptInterface

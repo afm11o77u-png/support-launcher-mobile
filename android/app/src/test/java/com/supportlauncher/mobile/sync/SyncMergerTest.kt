@@ -66,6 +66,73 @@ class SyncMergerTest {
     }
 
     @Test
+    fun preservesScopeFieldAcrossMergeAndSave() {
+        val localArray = """
+            [
+              {
+                "id": "note-work-local",
+                "title": "Work Note",
+                "body": "Updated scope",
+                "kind": "text",
+                "scope": "work",
+                "updatedAt": "2026-12-19T12:00:00Z",
+                "updatedBy": "android"
+              }
+            ]
+        """.trimIndent()
+
+        val remoteFile = """
+            {
+              "schemaVersion": 1,
+              "updatedAt": "2026-12-19T11:00:00Z",
+              "device": "pc",
+              "notes": [
+                {
+                  "id": "note-work-local",
+                  "title": "Work Note",
+                  "body": "Old",
+                  "kind": "text",
+                  "scope": "personal",
+                  "updatedAt": "2026-12-19T10:00:00Z",
+                  "updatedBy": "pc"
+                },
+                {
+                  "id": "note-work-remote",
+                  "title": "PC Work",
+                  "body": "From PC",
+                  "kind": "text",
+                  "scope": "work",
+                  "updatedAt": "2026-12-19T11:00:00Z",
+                  "updatedBy": "pc"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = SyncMerger.mergeNotes(localArray, remoteFile, "2026-12-19T12:05:00Z")
+        assertTrue(result.shouldUpload)
+        assertTrue(result.localChanged)
+
+        val merged = JSONArray(result.mergedArrayJson)
+        assertEquals(2, merged.length())
+
+        val map = (0 until merged.length()).associate { i ->
+            val o = merged.getJSONObject(i)
+            o.getString("id") to o
+        }
+        assertEquals("work", map["note-work-local"]!!.getString("scope"))
+        assertEquals("work", map["note-work-remote"]!!.getString("scope"))
+
+        val payloadNotes = JSONObject(result.filePayloadJson).getJSONArray("notes")
+        val payloadMap = (0 until payloadNotes.length()).associate { i ->
+            val o = payloadNotes.getJSONObject(i)
+            o.getString("id") to o
+        }
+        assertEquals("work", payloadMap["note-work-local"]!!.getString("scope"))
+        assertEquals("work", payloadMap["note-work-remote"]!!.getString("scope"))
+    }
+
+    @Test
     fun parsesAndMergesShortcutsWhileRespectingTombstones() {
         val remote = """
             {

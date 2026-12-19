@@ -95,12 +95,24 @@ function showTab(name: "youtube" | "notes" | "guides"): void {
 
 tabButtons.youtube.addEventListener("click", () => showTab("youtube"));
 tabButtons.notes.addEventListener("click", () => showTab("notes"));
-tabButtons.guides.addEventListener("click", () => showTab("guides"));
+tabButtons.guides.addEventListener("click", () => {
+  showTab("guides");
+  if (!isAndroid && readToken()) {
+    void refreshGuideIndex();
+  }
+});
 
 youtube.onBook((book) => saveShortcuts(book));
 notes.onChange((list) => {
   saveNotes(list);
   window.AndroidBridge?.onNotesChanged(JSON.stringify(list));
+});
+notes.onSave(() => {
+  if (isAndroid) {
+    window.AndroidBridge?.onRequestSync?.();
+  } else if (readToken()) {
+    void syncAll();
+  }
 });
 
 youtube.onPersist((force) => {
@@ -318,6 +330,22 @@ async function syncAll(): Promise<void> {
   }
   if (errors.length) setStatus(`${errors[0]}${messages.length ? ` / ${messages.join("、")}` : ""}`, true);
   else setStatus(messages.join("、") || "同期しました。変更はありません。");
+}
+
+async function refreshGuideIndex(): Promise<void> {
+  try {
+    await withDrive(async (drive) => {
+      const indexJson = await drive.readGuideIndex();
+      if (!indexJson) guides.setEntries([]);
+      else {
+        const parsed = parseGuideIndex(indexJson);
+        if (!parsed.ok) setStatus(parsed.error, true);
+        else guides.setEntries(parsed.guides);
+      }
+    });
+  } catch (error) {
+    setStatus(errorText(error), true);
+  }
 }
 
 async function openGuide(fileName: string): Promise<void> {

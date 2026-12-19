@@ -23,11 +23,14 @@ export interface NoteBox {
   extras?: Record<string, unknown>;
 }
 
+export type NoteScope = "personal" | "work";
+
 export interface Note {
   id: string;
   title: string;
   body: string;
   kind: string;
+  scope: NoteScope;
   boxes: NoteBox[];
   grid?: NoteGrid;
   category: string;
@@ -54,6 +57,7 @@ const NOTE_KEYS = [
   "title",
   "body",
   "kind",
+  "scope",
   "boxes",
   "grid",
   "category",
@@ -80,6 +84,10 @@ const GRID_KEYS = [
   "updatedAt",
   "extras",
 ] as const;
+
+export function normalizeNoteScope(value: unknown): NoteScope {
+  return typeof value === "string" && value.trim().toLowerCase() === "work" ? "work" : "personal";
+}
 
 export function isGridNote(note: Note): boolean {
   return note.kind.toLowerCase() === "grid";
@@ -125,6 +133,7 @@ function gridSignature(grid: NoteGrid): string {
 export function noteContentHash(note: Note): string {
   const kindSig = isGridNote(note) ? "grid" : isCanvasNote(note) ? "canvas" : "text";
   const tags = note.tags.join("\u001f");
+  const scope = normalizeNoteScope(note.scope);
   if (isProtectedNote(note)) {
     const payload = [
       note.id,
@@ -134,6 +143,7 @@ export function noteContentHash(note: Note): string {
       note.category,
       tags,
       note.mailAccountId ?? "",
+      scope,
       formatR(note.order),
       csharpBool(note.deleted),
     ].join("\n");
@@ -161,6 +171,7 @@ export function noteContentHash(note: Note): string {
     tags,
     secrets,
     note.mailAccountId ?? "",
+    scope,
     formatR(note.order),
     csharpBool(note.deleted),
   ].join("\n");
@@ -225,6 +236,7 @@ export function asNote(raw: unknown): Note | null {
     title: str(raw.title),
     body: str(raw.body),
     kind: str(raw.kind) || "text",
+    scope: normalizeNoteScope(raw.scope),
     boxes,
     category: str(raw.category),
     tags,
@@ -305,6 +317,7 @@ export function mergeNotes(local: readonly Note[] | null | undefined, remote: re
       continue;
     }
     if (chosen.deleted && olderThan(chosen.updatedAt, nowIso, NOTES_TOMBSTONE_MS)) continue;
+    chosen.scope = normalizeNoteScope(chosen.scope);
     merged.push(withEnsuredGrid(chosen));
   }
 
@@ -360,6 +373,7 @@ export function serializeNote(note: Note): Record<string, unknown> {
     title: stored.title,
     body: stored.body,
     kind: stored.kind,
+    scope: normalizeNoteScope(stored.scope),
     boxes: stored.boxes.map(serializeBox),
     grid: stored.grid ? serializeGrid(stored.grid) : undefined,
     category: stored.category,
@@ -389,13 +403,20 @@ export function visibleNotes(notes: readonly Note[]): Note[] {
     .sort((a, b) => a.order - b.order || cmpIgnoreCase(a.title, b.title));
 }
 
-export function createNote(kind: "text" | "canvas" | "grid", notes: readonly Note[], nowIso: string, device = DEVICE_MOBILE): Note {
+export function createNote(
+  kind: "text" | "canvas" | "grid",
+  notes: readonly Note[],
+  nowIso: string,
+  device = DEVICE_MOBILE,
+  scope: NoteScope = "personal",
+): Note {
   const order = notes.reduce((max, note) => Math.max(max, note.order), 0) + 1;
   const base: Note = {
     id: newHexId("note-", 12),
     title: kind === "grid" ? "新しいセル表" : kind === "canvas" ? "新しい自由枠" : "新しいメモ",
     body: "",
     kind,
+    scope: normalizeNoteScope(scope),
     boxes: [],
     category: "",
     tags: [],

@@ -7,6 +7,7 @@ export interface AndroidNativeBridge {
   onWebReady(): void;
   onNotesChanged(notesJson: string): void;
   onOpenGuide(fileName: string): void;
+  onRequestSync?(): void;
 }
 
 export interface AndroidWebApi {

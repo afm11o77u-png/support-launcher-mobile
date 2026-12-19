@@ -16,9 +16,11 @@ import {
   kindBadge,
   markNoteDeleted,
   nextBox,
+  normalizeNoteScope,
   visibleNotes,
   type Note,
   type NoteBox,
+  type NoteScope,
 } from "../domain/notes";
 import { nowIso } from "../domain/time";
 import { clear, h } from "./dom";
@@ -29,6 +31,7 @@ export interface NotesHandle {
   flush(): Note[];
   editingSnapshot(): Note | null;
   onChange(listener: (notes: Note[]) => void): void;
+  onSave(listener: () => void): void;
 }
 
 type KindFilter = "all" | "text" | "canvas" | "grid";
@@ -36,19 +39,34 @@ type KindFilter = "all" | "text" | "canvas" | "grid";
 export function mountNotes(root: HTMLElement): NotesHandle {
   let notes: Note[] = [];
   let draft: Note | null = null;
+  let scope: NoteScope = "personal";
   let filter: KindFilter = "all";
   let query = "";
   let showSecrets = false;
   let listener: (notes: Note[]) => void = () => undefined;
+  let saveListener: () => void = () => undefined;
   let publishTimer = 0;
 
   const listView = h("div", { class: "stack" });
   const editorView = h("div", { class: "stack", hidden: true });
+  const scopeTabs = h("div", { class: "scope-tabs", attrs: { role: "tablist", "aria-label": "メモの枠" } });
+  for (const item of [
+    { id: "personal" as const, label: "私用" },
+    { id: "work" as const, label: "仕事用" },
+  ]) {
+    const tab = h("button", { class: "scope-tab", type: "button", text: item.label, attrs: { "data-scope": item.id } });
+    tab.addEventListener("click", () => {
+      if (scope === item.id) return;
+      scope = item.id;
+      renderList();
+    });
+    scopeTabs.append(tab);
+  }
   const search = h("input", { attrs: { placeholder: "メモを検索" } });
   const chips = h("div", { class: "chips" });
   const actions = h("div", { class: "row" });
   const listBody = h("div", { class: "stack" });
-  listView.append(search, chips, actions, listBody);
+  listView.append(scopeTabs, search, chips, actions, listBody);
   root.append(listView, editorView);
   search.addEventListener("input", () => {
     query = search.value;
@@ -71,7 +89,7 @@ export function mountNotes(root: HTMLElement): NotesHandle {
     const label = kind === "text" ? "メモ帳" : kind === "canvas" ? "自由枠" : "セル表";
     const button = h("button", { class: "primary", type: "button", text: `+ ${label}` });
     button.addEventListener("click", () => {
-      const created = createNote(kind, notes, nowIso());
+      const created = createNote(kind, notes, nowIso(), DEVICE_MOBILE, scope);
       notes = [...notes, created];
       publish();
       openNote(created.id);
@@ -121,10 +139,14 @@ export function mountNotes(root: HTMLElement): NotesHandle {
 
   function renderList(): void {
     clear(listBody);
+    for (const tab of scopeTabs.querySelectorAll<HTMLButtonElement>(".scope-tab")) {
+      tab.classList.toggle("active", tab.dataset.scope === scope);
+    }
     for (const chip of chips.querySelectorAll<HTMLButtonElement>(".chip")) {
       chip.classList.toggle("active", chip.dataset.kind === filter);
     }
     const shown = visibleNotes(notes).filter((note) => {
+      if (normalizeNoteScope(note.scope) !== scope) return false;
       if (filter === "text" && (isGridNote(note) || isCanvasNote(note))) return false;
       if (filter === "canvas" && !isCanvasNote(note)) return false;
       if (filter === "grid" && !isGridNote(note)) return false;
@@ -179,6 +201,33 @@ export function mountNotes(root: HTMLElement): NotesHandle {
       touch();
     });
     editorView.append(fieldLabel("タイトル", title));
+    const scopeRow = h("div", { class: "field" });
+    const editorScopeTabs = h("div", { class: "scope-tabs", attrs: { role: "group", "aria-label": "枠" } });
+    const currentScope = normalizeNoteScope(draft.scope);
+    const scopeButtons: HTMLButtonElement[] = [];
+    for (const item of [
+      { id: "personal" as const, label: "私用" },
+      { id: "work" as const, label: "仕事用" },
+    ]) {
+      const btn = h("button", {
+        class: `scope-tab${currentScope === item.id ? " active" : ""}`,
+        type: "button",
+        text: item.label,
+        attrs: { "data-scope": item.id },
+      });
+      btn.addEventListener("click", () => {
+        if (!draft || normalizeNoteScope(draft.scope) === item.id) return;
+        draft.scope = item.id;
+        for (const other of scopeButtons) {
+          other.classList.toggle("active", other.dataset.scope === item.id);
+        }
+        touch();
+      });
+      scopeButtons.push(btn);
+      editorScopeTabs.append(btn);
+    }
+    scopeRow.append(h("span", { text: "枠" }), editorScopeTabs);
+    editorView.append(scopeRow);
     if (!isGridNote(draft) && !isCanvasNote(draft)) renderText();
     else if (draft.body) renderText();
     if (isCanvasNote(draft)) renderCanvas();
@@ -189,6 +238,7 @@ export function mountNotes(root: HTMLElement): NotesHandle {
       upsertDraft();
       listener(notes.map((note) => structuredClone(note)));
       closeEditor();
+      saveListener();
     });
     editorView.append(save, h("p", { class: "muted", text: "右上の「同期」で Google ドライブの notes.json に反映します。" }));
   }
@@ -417,6 +467,9 @@ export function mountNotes(root: HTMLElement): NotesHandle {
     editingSnapshot: () => (draft ? structuredClone(draft) : null),
     onChange(next) {
       listener = next;
+    },
+    onSave(next) {
+      saveListener = next;
     },
   };
 }
