@@ -15,6 +15,7 @@ class LandscapeModeEvaluatorTest {
         )
         assertFalse(state.isImmersiveSystemBars)
         assertFalse(state.hideChromeBars)
+        assertFalse(state.hideWebToolbar)
         assertFalse(state.hideBottomNav)
         assertFalse(state.applyWebVideoFit)
         assertFalse(state.showOverlayControls)
@@ -22,7 +23,7 @@ class LandscapeModeEvaluatorTest {
     }
 
     @Test
-    fun portraitNonYoutubeTabShowsBottomNav() {
+    fun portraitNonYoutubeTabShowsBottomNavAndWebToolbar() {
         val state = LandscapeModeEvaluator.evaluate(
             isLandscape = false,
             isYoutubeTab = false,
@@ -31,6 +32,7 @@ class LandscapeModeEvaluatorTest {
         )
         assertFalse(state.isImmersiveSystemBars)
         assertFalse(state.hideChromeBars)
+        assertFalse(state.hideWebToolbar)
         assertFalse(state.hideBottomNav)
         assertFalse(state.applyWebVideoFit)
         assertFalse(state.showOverlayControls)
@@ -47,6 +49,7 @@ class LandscapeModeEvaluatorTest {
         )
         assertTrue(state.isImmersiveSystemBars)
         assertTrue(state.hideChromeBars)
+        assertTrue(state.hideWebToolbar)
         assertTrue(state.hideBottomNav)
         assertTrue(state.applyWebVideoFit)
         assertTrue(state.showOverlayControls)
@@ -63,6 +66,7 @@ class LandscapeModeEvaluatorTest {
         )
         assertTrue(state.isImmersiveSystemBars)
         assertFalse(state.hideChromeBars)
+        assertTrue(state.hideWebToolbar)
         assertTrue(state.hideBottomNav)
         assertFalse(state.applyWebVideoFit)
         assertTrue(state.showOverlayControls)
@@ -70,7 +74,7 @@ class LandscapeModeEvaluatorTest {
     }
 
     @Test
-    fun landscapeNonYoutubeTabHidesBottomNavAndExitsImmersiveMode() {
+    fun landscapeNonYoutubeTabHidesBottomNavAndWebToolbarAndExitsImmersiveMode() {
         val state = LandscapeModeEvaluator.evaluate(
             isLandscape = true,
             isYoutubeTab = false,
@@ -79,6 +83,7 @@ class LandscapeModeEvaluatorTest {
         )
         assertFalse(state.isImmersiveSystemBars)
         assertFalse(state.hideChromeBars)
+        assertTrue(state.hideWebToolbar)
         assertTrue(state.hideBottomNav)
         assertFalse(state.applyWebVideoFit)
         assertFalse(state.showOverlayControls)
@@ -95,6 +100,7 @@ class LandscapeModeEvaluatorTest {
         )
         assertTrue(state.isImmersiveSystemBars)
         assertTrue(state.hideChromeBars)
+        assertTrue(state.hideWebToolbar)
         assertTrue(state.hideBottomNav)
         assertFalse(state.applyWebVideoFit)
         assertTrue(state.showOverlayControls)
@@ -111,6 +117,7 @@ class LandscapeModeEvaluatorTest {
         )
         assertFalse(state.isImmersiveSystemBars)
         assertFalse(state.hideChromeBars)
+        assertFalse(state.hideWebToolbar)
         assertFalse(state.hideBottomNav)
         assertFalse(state.applyWebVideoFit)
         assertFalse(state.showOverlayControls)
@@ -188,6 +195,7 @@ class LandscapeModeEvaluatorTest {
         )
         assertTrue(state.isImmersiveSystemBars)
         assertTrue(state.hideChromeBars)
+        assertTrue(state.hideWebToolbar)
         assertTrue(state.hideBottomNav)
         assertTrue(state.applyWebVideoFit)
         assertFalse(state.showOverlayControls)
@@ -205,6 +213,7 @@ class LandscapeModeEvaluatorTest {
         )
         assertTrue(state.isImmersiveSystemBars)
         assertTrue(state.hideChromeBars)
+        assertTrue(state.hideWebToolbar)
         assertTrue(state.hideBottomNav)
         assertFalse(state.applyWebVideoFit)
         assertFalse(state.showOverlayControls)
@@ -222,6 +231,7 @@ class LandscapeModeEvaluatorTest {
         )
         assertFalse(portrait.isImmersiveSystemBars)
         assertFalse(portrait.hideChromeBars)
+        assertFalse(portrait.hideWebToolbar)
         assertFalse(portrait.hideBottomNav)
         assertTrue(portrait.applyWebVideoFit)
         assertFalse(portrait.showOverlayControls)
@@ -236,6 +246,7 @@ class LandscapeModeEvaluatorTest {
         )
         assertFalse(landscape.isImmersiveSystemBars)
         assertFalse(landscape.hideChromeBars)
+        assertTrue(landscape.hideWebToolbar)
         assertTrue(landscape.hideBottomNav)
         assertTrue(landscape.applyWebVideoFit)
         assertFalse(landscape.showOverlayControls)

@@ -217,6 +217,7 @@
                 android:visibility="gone">
 
                 <LinearLayout
+                    android:id="@+id/webToolbar"
                     android:layout_width="match_parent"
                     android:layout_height="46dp"
                     android:background="@color/surface_dark"

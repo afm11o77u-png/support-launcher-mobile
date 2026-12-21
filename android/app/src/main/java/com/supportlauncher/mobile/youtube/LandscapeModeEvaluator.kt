@@ -3,6 +3,7 @@ package com.supportlauncher.mobile.youtube
 data class LandscapeUiState(
     val isImmersiveSystemBars: Boolean,
     val hideChromeBars: Boolean,
+    val hideWebToolbar: Boolean,
     val hideBottomNav: Boolean,
     val applyWebVideoFit: Boolean,
     val showOverlayControls: Boolean,
@@ -22,6 +23,7 @@ object LandscapeModeEvaluator {
             return LandscapeUiState(
                 isImmersiveSystemBars = true,
                 hideChromeBars = true,
+                hideWebToolbar = true,
                 hideBottomNav = true,
                 applyWebVideoFit = !isCustomViewFullscreen,
                 showOverlayControls = false,
@@ -32,6 +34,7 @@ object LandscapeModeEvaluator {
             return LandscapeUiState(
                 isImmersiveSystemBars = false,
                 hideChromeBars = false,
+                hideWebToolbar = isLandscape,
                 hideBottomNav = isLandscape,
                 applyWebVideoFit = !isCustomViewFullscreen,
                 showOverlayControls = false,
@@ -42,6 +45,7 @@ object LandscapeModeEvaluator {
             return LandscapeUiState(
                 isImmersiveSystemBars = false,
                 hideChromeBars = false,
+                hideWebToolbar = false,
                 hideBottomNav = false,
                 applyWebVideoFit = false,
                 showOverlayControls = false,
@@ -58,6 +62,7 @@ object LandscapeModeEvaluator {
         return LandscapeUiState(
             isImmersiveSystemBars = isImmersiveSystemBars,
             hideChromeBars = hideChromeBars,
+            hideWebToolbar = true,
             hideBottomNav = true,
             applyWebVideoFit = applyWebVideoFit,
             showOverlayControls = showOverlayControls,

@@ -268,6 +268,7 @@ class MainActivity : AppCompatActivity() {
         if (isInPictureInPictureMode) {
             wasInPipMode = true
             binding.youtubeToolbar.visibility = View.GONE
+            binding.webToolbar.visibility = View.GONE
             binding.bottomNav.visibility = View.GONE
             binding.landscapeOverlayControls.visibility = View.GONE
             binding.resumePopupCard.visibility = View.GONE
@@ -845,6 +846,7 @@ class MainActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(binding.mainLayout)
 
         binding.youtubeToolbar.visibility = if (state.hideChromeBars) View.GONE else View.VISIBLE
+        binding.webToolbar.visibility = if (state.hideWebToolbar) View.GONE else View.VISIBLE
         binding.bottomNav.visibility = if (state.hideBottomNav) View.GONE else View.VISIBLE
 
         if (lastAppliedWebVideoFit != state.applyWebVideoFit) {
