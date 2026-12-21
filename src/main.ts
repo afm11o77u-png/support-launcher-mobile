@@ -53,18 +53,18 @@ const syncButton = h("button", { class: "primary", type: "button", text: "同期
 const settingsButton = h("button", { class: "icon-btn", type: "button", text: "設定" });
 header.append(brand, h("div", { class: "header-actions" }, syncButton, settingsButton));
 const status = h("div", { class: "status", attrs: { role: "status" } });
-const youtubePanel = h("section", { class: "panel" });
-const notesPanel = h("section", { class: "panel", hidden: true });
+const youtubePanel = h("section", { class: "panel", hidden: true });
+const notesPanel = h("section", { class: "panel" });
 const guidesPanel = h("section", { class: "panel", hidden: true });
 const gamesPanel = h("section", { class: "panel", hidden: true });
 const main = h("main");
 main.append(youtubePanel, notesPanel, guidesPanel, gamesPanel);
 const tabs = h("nav", { class: "tabs" });
 const tabButtons = {
-  notes: h("button", { class: "tab", type: "button", text: "メモ" }),
+  notes: h("button", { class: "tab active", type: "button", text: "メモ" }),
   guides: h("button", { class: "tab", type: "button", text: "手順書" }),
   games: h("button", { class: "tab", type: "button", text: "ゲーム" }),
-  youtube: h("button", { class: "tab active", type: "button", text: "YouTube" }),
+  youtube: h("button", { class: "tab", type: "button", text: "YouTube" }),
 };
 tabs.append(tabButtons.notes, tabButtons.guides, tabButtons.games, tabButtons.youtube);
 const settingsLayer = h("div", { class: "overlay", hidden: true });

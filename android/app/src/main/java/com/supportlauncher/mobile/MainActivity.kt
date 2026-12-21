@@ -108,7 +108,7 @@ class MainActivity : AppCompatActivity() {
         .readTimeout(45, TimeUnit.SECONDS)
         .build()
 
-    private var activeTabId: Int = R.id.nav_youtube
+    private var activeTabId: Int = R.id.nav_notes
     private var webReady: Boolean = false
     private var syncing: Boolean = false
     private var refreshingGuides: Boolean = false
@@ -514,11 +514,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupUiListeners() {
-        binding.bottomNav.selectedItemId = R.id.nav_youtube
         binding.bottomNav.setOnItemSelectedListener { item ->
             switchTab(item.itemId)
             true
         }
+        binding.bottomNav.selectedItemId = R.id.nav_notes
+        switchTab(R.id.nav_notes)
 
         binding.btnShortcuts.setOnClickListener { showShortcutsDialog() }
         binding.btnYoutubeSync.setOnClickListener { syncAll(silent = false) }
