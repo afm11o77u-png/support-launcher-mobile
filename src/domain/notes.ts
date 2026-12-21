@@ -103,7 +103,6 @@ export function isProtectedNote(note: Note): boolean {
 
 export function kindBadge(note: Note): string {
   if (isGridNote(note)) return "セル表";
-  if (isCanvasNote(note)) return "自由枠";
   return "メモ帳";
 }
 
@@ -404,7 +403,7 @@ export function visibleNotes(notes: readonly Note[]): Note[] {
 }
 
 export function createNote(
-  kind: "text" | "canvas" | "grid",
+  kind: "text" | "grid",
   notes: readonly Note[],
   nowIso: string,
   device = DEVICE_MOBILE,
@@ -413,7 +412,7 @@ export function createNote(
   const order = notes.reduce((max, note) => Math.max(max, note.order), 0) + 1;
   const base: Note = {
     id: newHexId("note-", 12),
-    title: kind === "grid" ? "新しいセル表" : kind === "canvas" ? "新しい自由枠" : "新しいメモ",
+    title: kind === "grid" ? "新しいセル表" : "新しいメモ",
     body: "",
     kind,
     scope: normalizeNoteScope(scope),
@@ -426,19 +425,6 @@ export function createNote(
     updatedAt: nowIso,
     updatedBy: device,
   };
-  if (kind === "canvas") {
-    base.boxes = [
-      {
-        id: newHexId("box-", 10),
-        title: "枠1",
-        x: 16,
-        y: 16,
-        width: 280,
-        height: 160,
-        text: "",
-      },
-    ];
-  }
   if (kind === "grid") base.grid = emptyGrid(8, 4, nowIso);
   return base;
 }

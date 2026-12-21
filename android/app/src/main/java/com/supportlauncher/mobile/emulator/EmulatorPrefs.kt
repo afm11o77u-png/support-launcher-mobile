@@ -1,7 +1,9 @@
 package com.supportlauncher.mobile.emulator
 
 import android.content.Context
+import com.supportlauncher.mobile.sync.FavoriteEntry
 import org.json.JSONObject
+import java.time.Instant
 
 class EmulatorPrefs(context: Context) {
     // Main-process preferences (favorites & recent played).
@@ -12,7 +14,11 @@ class EmulatorPrefs(context: Context) {
     fun isFavorite(console: EmulatorConsole, fileName: String): Boolean =
         gameKey(console, fileName) in getFavorites()
 
-    fun toggleFavorite(console: EmulatorConsole, fileName: String): Boolean {
+    fun toggleFavorite(
+        console: EmulatorConsole,
+        fileName: String,
+        nowIso: String = Instant.now().toString(),
+    ): Boolean {
         val key = gameKey(console, fileName)
         val current = getFavorites().toMutableSet()
         val added = if (key in current) {
@@ -22,12 +28,70 @@ class EmulatorPrefs(context: Context) {
             current.add(key)
             true
         }
-        prefs.edit().putStringSet(KEY_FAVORITES, current).apply()
+        val entries = getFavoriteEntries(nowIso).toMutableMap()
+        entries[key] = FavoriteEntry(favorite = added, updatedAt = nowIso)
+        prefs.edit()
+            .putStringSet(KEY_FAVORITES, current)
+            .putString(KEY_FAVORITE_ENTRIES, serializeFavoriteEntries(entries))
+            .apply()
         return added
     }
 
     fun getFavorites(): Set<String> =
         prefs.getStringSet(KEY_FAVORITES, emptySet())?.toSet() ?: emptySet()
+
+    fun getFavoriteEntries(fallbackUpdatedAt: String = Instant.now().toString()): Map<String, FavoriteEntry> {
+        val out = linkedMapOf<String, FavoriteEntry>()
+        val raw = prefs.getString(KEY_FAVORITE_ENTRIES, null)
+        if (!raw.isNullOrBlank()) {
+            val obj = runCatching { JSONObject(raw) }.getOrNull()
+            if (obj != null) {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next().trim()
+                    if (key.isEmpty()) continue
+                    val entryObj = obj.optJSONObject(key) ?: continue
+                    out[key] = FavoriteEntry(
+                        favorite = entryObj.optBoolean("favorite", false),
+                        updatedAt = entryObj.optString("updatedAt", ""),
+                    )
+                }
+            }
+        }
+        var migrated = false
+        for (favKey in getFavorites()) {
+            if (favKey !in out) {
+                out[favKey] = FavoriteEntry(favorite = true, updatedAt = fallbackUpdatedAt)
+                migrated = true
+            }
+        }
+        if (migrated) {
+            prefs.edit().putString(KEY_FAVORITE_ENTRIES, serializeFavoriteEntries(out)).apply()
+        }
+        return out
+    }
+
+    fun applySyncedFavoriteEntries(entries: Map<String, FavoriteEntry>) {
+        val activeKeys = entries.filterValues { it.favorite }.keys.toSet()
+        prefs.edit()
+            .putStringSet(KEY_FAVORITES, activeKeys)
+            .putString(KEY_FAVORITE_ENTRIES, serializeFavoriteEntries(entries))
+            .apply()
+    }
+
+    private fun serializeFavoriteEntries(entries: Map<String, FavoriteEntry>): String {
+        val obj = JSONObject()
+        for ((key, entry) in entries) {
+            obj.put(
+                key,
+                JSONObject().apply {
+                    put("favorite", entry.favorite)
+                    put("updatedAt", entry.updatedAt)
+                },
+            )
+        }
+        return obj.toString()
+    }
 
     fun markPlayed(console: EmulatorConsole, fileName: String, timestampMs: Long = System.currentTimeMillis()) {
         val map = getRecentMap().toMutableMap()
@@ -110,6 +174,7 @@ class EmulatorPrefs(context: Context) {
         private const val PREFS_NAME = "slm_emulator_prefs"
         private const val RUNTIME_PREFS_NAME = "slm_emulator_runtime_prefs"
         private const val KEY_FAVORITES = "favorites"
+        private const val KEY_FAVORITE_ENTRIES = "favorite_entries_json"
         private const val KEY_RECENT = "recent_played"
         private const val KEY_SHADER = "shader_mode"
         private const val KEY_TOUCH_OPACITY = "touch_opacity"

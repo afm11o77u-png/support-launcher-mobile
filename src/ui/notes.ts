@@ -15,11 +15,9 @@ import {
   isProtectedNote,
   kindBadge,
   markNoteDeleted,
-  nextBox,
   normalizeNoteScope,
   visibleNotes,
   type Note,
-  type NoteBox,
   type NoteScope,
 } from "../domain/notes";
 import { nowIso } from "../domain/time";
@@ -34,7 +32,7 @@ export interface NotesHandle {
   onSave(listener: () => void): void;
 }
 
-type KindFilter = "all" | "text" | "canvas" | "grid";
+type KindFilter = "all" | "text" | "grid";
 
 export function mountNotes(root: HTMLElement): NotesHandle {
   let notes: Note[] = [];
@@ -75,7 +73,6 @@ export function mountNotes(root: HTMLElement): NotesHandle {
   for (const item of [
     { id: "all" as const, label: "すべて" },
     { id: "text" as const, label: "メモ帳" },
-    { id: "canvas" as const, label: "自由枠" },
     { id: "grid" as const, label: "セル表" },
   ]) {
     const chip = h("button", { class: "chip", type: "button", text: item.label, attrs: { "data-kind": item.id } });
@@ -85,8 +82,8 @@ export function mountNotes(root: HTMLElement): NotesHandle {
     });
     chips.append(chip);
   }
-  for (const kind of ["text", "canvas", "grid"] as const) {
-    const label = kind === "text" ? "メモ帳" : kind === "canvas" ? "自由枠" : "セル表";
+  for (const kind of ["text", "grid"] as const) {
+    const label = kind === "text" ? "メモ帳" : "セル表";
     const button = h("button", { class: "primary", type: "button", text: `+ ${label}` });
     button.addEventListener("click", () => {
       const created = createNote(kind, notes, nowIso(), DEVICE_MOBILE, scope);
@@ -146,9 +143,9 @@ export function mountNotes(root: HTMLElement): NotesHandle {
       chip.classList.toggle("active", chip.dataset.kind === filter);
     }
     const shown = visibleNotes(notes).filter((note) => {
+      if (isCanvasNote(note)) return false;
       if (normalizeNoteScope(note.scope) !== scope) return false;
-      if (filter === "text" && (isGridNote(note) || isCanvasNote(note))) return false;
-      if (filter === "canvas" && !isCanvasNote(note)) return false;
+      if (filter === "text" && isGridNote(note)) return false;
       if (filter === "grid" && !isGridNote(note)) return false;
       if (!query.trim()) return true;
       return note.title.toLowerCase().includes(query.trim().toLowerCase());
@@ -228,9 +225,8 @@ export function mountNotes(root: HTMLElement): NotesHandle {
     }
     scopeRow.append(h("span", { text: "枠" }), editorScopeTabs);
     editorView.append(scopeRow);
-    if (!isGridNote(draft) && !isCanvasNote(draft)) renderText();
+    if (!isGridNote(draft)) renderText();
     else if (draft.body) renderText();
-    if (isCanvasNote(draft)) renderCanvas();
     if (isGridNote(draft) && draft.grid) renderGrid();
     if (draft.secrets.length) renderSecrets();
     const save = h("button", { class: "primary", type: "button", text: "保存して同期対象にする" });
@@ -252,113 +248,7 @@ export function mountNotes(root: HTMLElement): NotesHandle {
       draft.body = body.value;
       touch();
     });
-    editorView.append(fieldLabel(isCanvasNote(draft) || isGridNote(draft) ? "本文（保持）" : "本文", body));
-  }
-
-  function renderCanvas(): void {
-    if (!draft) return;
-    const tools = h("div", { class: "row" });
-    const add = h("button", { class: "ghost", type: "button", text: "枠を追加" });
-    add.addEventListener("click", () => {
-      if (!draft) return;
-      draft.boxes = [...draft.boxes, nextBox(draft)];
-      touch();
-      renderEditor();
-    });
-    tools.append(add);
-    const sizer = h("div", { class: "canvas-sizer" });
-    const stage = h("div", { class: "canvas-stage" });
-    sizer.append(stage);
-    editorView.append(tools, sizer);
-    const paint = () => {
-      const scale = Math.max(0.28, sizer.clientWidth / 900);
-      const height = Math.max(640, ...draft!.boxes.map((box) => box.y + box.height + 32), 640);
-      sizer.style.height = `${height * scale}px`;
-      stage.style.height = `${height}px`;
-      stage.style.transform = `scale(${scale})`;
-      return scale;
-    };
-    const scale = paint();
-    for (const box of draft.boxes) stage.append(renderBox(box, () => paint()));
-    window.addEventListener("resize", paint, { once: true });
-    void scale;
-  }
-
-  function renderBox(box: NoteBox, rescale: () => number): HTMLElement {
-    const node = h("div", { class: "box" });
-    node.style.left = `${box.x}px`;
-    node.style.top = `${box.y}px`;
-    node.style.width = `${box.width}px`;
-    node.style.height = `${box.height}px`;
-    const title = h("input", { attrs: { placeholder: "枠の名前" } });
-    title.value = box.title;
-    title.addEventListener("input", () => {
-      box.title = title.value;
-      touch();
-    });
-    const remove = h("button", { class: "danger", type: "button", text: "×" });
-    remove.addEventListener("click", () => {
-      if (!draft) return;
-      draft.boxes = draft.boxes.filter((item) => item.id !== box.id);
-      touch();
-      renderEditor();
-    });
-    const header = h("header");
-    header.append(title, remove);
-    header.addEventListener("pointerdown", (event) => {
-      const target = event.target;
-      if (target instanceof HTMLElement && target.closest("input, button")) return;
-      event.preventDefault();
-      const scale = rescale();
-      const startX = event.clientX;
-      const startY = event.clientY;
-      const originX = box.x;
-      const originY = box.y;
-      const move = (ev: PointerEvent) => {
-        box.x = Math.max(0, originX + (ev.clientX - startX) / scale);
-        box.y = Math.max(0, originY + (ev.clientY - startY) / scale);
-        node.style.left = `${box.x}px`;
-        node.style.top = `${box.y}px`;
-      };
-      const up = () => {
-        header.removeEventListener("pointermove", move);
-        touch();
-      };
-      header.addEventListener("pointermove", move);
-      header.addEventListener("pointerup", up, { once: true });
-      header.setPointerCapture(event.pointerId);
-    });
-    const text = h("textarea");
-    text.value = box.text;
-    text.addEventListener("input", () => {
-      box.text = text.value;
-      touch();
-    });
-    const resize = h("div", { class: "resize" });
-    resize.addEventListener("pointerdown", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      const scale = rescale();
-      const startX = event.clientX;
-      const startY = event.clientY;
-      const originW = box.width;
-      const originH = box.height;
-      const move = (ev: PointerEvent) => {
-        box.width = Math.max(80, originW + (ev.clientX - startX) / scale);
-        box.height = Math.max(50, originH + (ev.clientY - startY) / scale);
-        node.style.width = `${box.width}px`;
-        node.style.height = `${box.height}px`;
-      };
-      const up = () => {
-        resize.removeEventListener("pointermove", move);
-        touch();
-      };
-      resize.addEventListener("pointermove", move);
-      resize.addEventListener("pointerup", up, { once: true });
-      resize.setPointerCapture(event.pointerId);
-    });
-    node.append(header, text, resize);
-    return node;
+    editorView.append(fieldLabel(isGridNote(draft) ? "本文（保持）" : "本文", body));
   }
 
   function renderGrid(): void {

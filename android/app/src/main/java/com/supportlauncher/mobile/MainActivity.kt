@@ -1123,6 +1123,20 @@ class MainActivity : AppCompatActivity() {
                     }
                 }.onFailure { errors.add(it.message ?: "手順書の同期に失敗") }
 
+                // 5. Emulator favorites
+                runCatching {
+                    val remoteFavorites = drive.readRootFile(folder, "emulator-favorites.json")
+                    val localEntries = emulatorPrefs.getFavoriteEntries(now)
+                    val merged = SyncMerger.mergeEmulatorFavorites(localEntries, remoteFavorites, now)
+                    if (merged.localChanged) {
+                        emulatorPrefs.applySyncedFavoriteEntries(merged.mergedEntries)
+                        pushGamesStateToWebView()
+                    }
+                    if (merged.shouldUpload) {
+                        drive.writeRootFile(folder, "emulator-favorites.json", merged.filePayloadJson)
+                    }
+                }.onFailure { errors.add(it.message ?: "ゲームお気に入りの同期に失敗") }
+
                 setSyncStatus(if (errors.isEmpty()) "同期完了" else errors.first())
             } finally {
                 syncing = false

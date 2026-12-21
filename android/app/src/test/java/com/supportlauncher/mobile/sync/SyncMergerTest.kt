@@ -245,4 +245,63 @@ class SyncMergerTest {
         assertEquals(1.05, book.items[0].order, 0.0001)
         assertEquals(1.1, book.items[1].order, 0.0001)
     }
+
+    @Test
+    fun mergesEmulatorFavoritesBidirectionallyAndMatchesCommonFormat() {
+        val localEntries = mapOf(
+            "fc/local-only.nes" to FavoriteEntry(favorite = true, updatedAt = "2026-12-22T01:00:00Z"),
+            "fc/unfav-on-mobile.nes" to FavoriteEntry(favorite = false, updatedAt = "2026-12-22T03:00:00Z"),
+            "sfc/older-on-mobile.smc" to FavoriteEntry(favorite = true, updatedAt = "2026-12-22T00:30:00Z"),
+        )
+        val remoteJson = """
+            {
+              "version": 1,
+              "updatedAt": "2026-12-22T02:00:00Z",
+              "entries": {
+                "fc/unfav-on-mobile.nes": { "favorite": true, "updatedAt": "2026-12-22T01:00:00Z" },
+                "sfc/older-on-mobile.smc": { "favorite": false, "updatedAt": "2026-12-22T02:00:00Z" },
+                "sfc/remote-only.smc": { "favorite": true, "updatedAt": "2026-12-22T01:30:00Z" }
+              }
+            }
+        """.trimIndent()
+
+        val result = SyncMerger.mergeEmulatorFavorites(localEntries, remoteJson, "2026-12-22T04:00:00Z")
+        assertTrue(result.shouldUpload)
+        assertTrue(result.localChanged)
+        assertEquals(4, result.mergedEntries.size)
+        assertEquals(true, result.mergedEntries["fc/local-only.nes"]?.favorite)
+        assertEquals(false, result.mergedEntries["fc/unfav-on-mobile.nes"]?.favorite)
+        assertEquals(false, result.mergedEntries["sfc/older-on-mobile.smc"]?.favorite)
+        assertEquals(true, result.mergedEntries["sfc/remote-only.smc"]?.favorite)
+
+        val payload = JSONObject(result.filePayloadJson)
+        assertEquals(1, payload.getInt("version"))
+        assertEquals("2026-12-22T04:00:00Z", payload.getString("updatedAt"))
+        val entries = payload.getJSONObject("entries")
+        assertEquals(true, entries.getJSONObject("fc/local-only.nes").getBoolean("favorite"))
+        assertEquals("2026-12-22T01:00:00Z", entries.getJSONObject("fc/local-only.nes").getString("updatedAt"))
+        assertEquals(false, entries.getJSONObject("fc/unfav-on-mobile.nes").getBoolean("favorite"))
+        assertEquals(true, entries.getJSONObject("sfc/remote-only.smc").getBoolean("favorite"))
+    }
+
+    @Test
+    fun prefersTrueFavoriteWhenUpdatedAtMatches() {
+        val ts = "2026-12-22T00:00:00Z"
+        val result = SyncMerger.mergeEmulatorFavorites(
+            localEntries = mapOf("fc/game.nes" to FavoriteEntry(favorite = false, updatedAt = ts)),
+            remoteFileJson = """
+                {
+                  "version": 1,
+                  "updatedAt": "$ts",
+                  "entries": {
+                    "fc/game.nes": { "favorite": true, "updatedAt": "$ts" }
+                  }
+                }
+            """.trimIndent(),
+            nowIso = "2026-12-22T00:01:00Z",
+        )
+        assertTrue(result.localChanged)
+        assertFalse(result.shouldUpload)
+        assertEquals(true, result.mergedEntries["fc/game.nes"]?.favorite)
+    }
 }

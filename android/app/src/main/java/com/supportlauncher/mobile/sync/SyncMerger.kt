@@ -41,6 +41,18 @@ data class ShortcutsMergeResult(
     val localChanged: Boolean,
 )
 
+data class FavoriteEntry(
+    val favorite: Boolean,
+    val updatedAt: String,
+)
+
+data class FavoritesMergeResult(
+    val mergedEntries: Map<String, FavoriteEntry>,
+    val filePayloadJson: String,
+    val shouldUpload: Boolean,
+    val localChanged: Boolean,
+)
+
 object SyncMerger {
     fun parseShortcutBook(json: String?): ShortcutBook {
         if (json.isNullOrBlank()) return ShortcutBook(emptyList(), emptyList())
@@ -157,6 +169,104 @@ object SyncMerger {
         return NotesMergeResult(
             mergedArrayJson = mergedArr.toString(),
             filePayloadJson = fileObj.toString(2),
+            shouldUpload = shouldUpload,
+            localChanged = localChanged,
+        )
+    }
+
+    fun parseEmulatorFavorites(json: String?): Map<String, FavoriteEntry> {
+        if (json.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val root = JSONObject(json)
+            val entriesObj = root.optJSONObject("entries") ?: return@runCatching emptyMap()
+            val out = linkedMapOf<String, FavoriteEntry>()
+            val keys = entriesObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next().trim()
+                if (key.isEmpty()) continue
+                val entryObj = entriesObj.optJSONObject(key) ?: continue
+                out[key] = FavoriteEntry(
+                    favorite = entryObj.optBoolean("favorite", false),
+                    updatedAt = entryObj.optString("updatedAt", ""),
+                )
+            }
+            out
+        }.getOrElse { emptyMap() }
+    }
+
+    fun mergeEmulatorFavorites(
+        localEntries: Map<String, FavoriteEntry>,
+        remoteFileJson: String?,
+        nowIso: String,
+    ): FavoritesMergeResult {
+        val remoteEntries = parseEmulatorFavorites(remoteFileJson)
+        val allKeys = linkedSetOf<String>().apply {
+            addAll(remoteEntries.keys)
+            addAll(localEntries.keys)
+        }.sorted()
+
+        val merged = linkedMapOf<String, FavoriteEntry>()
+        var shouldUpload = false
+        var localChanged = false
+
+        for (key in allKeys) {
+            val local = localEntries[key]
+            val remote = remoteEntries[key]
+            when {
+                local != null && remote == null -> {
+                    merged[key] = local
+                    shouldUpload = true
+                }
+                local == null && remote != null -> {
+                    merged[key] = remote
+                    localChanged = true
+                }
+                local != null && remote != null -> {
+                    val cmp = PlaybackResumeEvaluator.compareUtc(local.updatedAt, remote.updatedAt)
+                    when {
+                        cmp > 0 -> {
+                            merged[key] = local
+                            shouldUpload = true
+                        }
+                        cmp < 0 -> {
+                            merged[key] = remote
+                            localChanged = true
+                        }
+                        local.favorite == remote.favorite -> {
+                            merged[key] = local
+                        }
+                        local.favorite && !remote.favorite -> {
+                            merged[key] = local
+                            shouldUpload = true
+                        }
+                        else -> {
+                            merged[key] = remote
+                            localChanged = true
+                        }
+                    }
+                }
+            }
+        }
+
+        val entriesObj = JSONObject()
+        for ((key, entry) in merged) {
+            entriesObj.put(
+                key,
+                JSONObject().apply {
+                    put("favorite", entry.favorite)
+                    put("updatedAt", entry.updatedAt)
+                },
+            )
+        }
+        val out = JSONObject().apply {
+            put("version", 1)
+            put("updatedAt", nowIso)
+            put("entries", entriesObj)
+        }
+
+        return FavoritesMergeResult(
+            mergedEntries = merged,
+            filePayloadJson = out.toString(2),
             shouldUpload = shouldUpload,
             localChanged = localChanged,
         )
