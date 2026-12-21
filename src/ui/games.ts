@@ -57,9 +57,10 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
   const packSection = h("div", { class: "game-packs" });
   const progressBox = h("div", { class: "game-progress", hidden: true });
   const recentSection = h("div", { class: "stack", hidden: true });
-  const controlsSection = h("div", { class: "stack" });
+  const controlsSection = h("div", { class: "stack game-controls-sticky" });
   const listSection = h("div", { class: "stack" });
 
+  const searchWrap = h("div", { class: "search-input-wrap" });
   const searchInput = h("input", {
     attrs: {
       type: "search",
@@ -68,10 +69,50 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
     },
   }) as HTMLInputElement;
 
+  const clearSearchBtn = h("button", {
+    class: "search-clear-btn",
+    type: "button",
+    text: "×",
+    hidden: true,
+    attrs: { "aria-label": "検索をクリア" },
+  }) as HTMLButtonElement;
+
+  searchWrap.append(searchInput, clearSearchBtn);
+
+  function updateClearButton(): void {
+    clearSearchBtn.hidden = searchQuery.length === 0;
+  }
+
+  function scrollListToTop(): void {
+    if (typeof window === "undefined") return;
+    const controlsRect = controlsSection.getBoundingClientRect();
+    const listRect = listSection.getBoundingClientRect();
+    const gap = 12;
+    if (listRect.top < controlsRect.bottom + gap) {
+      const targetY = Math.max(0, window.scrollY + (listRect.top - controlsRect.bottom - gap));
+      window.scrollTo({ top: targetY, behavior: "auto" });
+    }
+  }
+
   searchInput.addEventListener("input", () => {
     searchQuery = searchInput.value;
     visibleLimit = PAGE_SIZE;
+    updateClearButton();
     renderRomList();
+    scrollListToTop();
+    if (document.activeElement !== searchInput) {
+      searchInput.focus({ preventScroll: true });
+    }
+  });
+
+  clearSearchBtn.addEventListener("click", () => {
+    searchInput.value = "";
+    searchQuery = "";
+    visibleLimit = PAGE_SIZE;
+    updateClearButton();
+    renderRomList();
+    scrollListToTop();
+    searchInput.focus({ preventScroll: true });
   });
 
   root.append(packSection, progressBox, recentSection, controlsSection, listSection);
@@ -200,6 +241,7 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
           visibleLimit = PAGE_SIZE;
           renderControls();
           renderRomList();
+          scrollListToTop();
         },
       },
       {
@@ -210,6 +252,7 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
           visibleLimit = PAGE_SIZE;
           renderControls();
           renderRomList();
+          scrollListToTop();
         },
       },
       {
@@ -220,6 +263,7 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
           visibleLimit = PAGE_SIZE;
           renderControls();
           renderRomList();
+          scrollListToTop();
         },
       },
       {
@@ -230,6 +274,7 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
           visibleLimit = PAGE_SIZE;
           renderControls();
           renderRomList();
+          scrollListToTop();
         },
       },
       {
@@ -253,7 +298,8 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
       filterRow.append(btn);
     }
 
-    controlsSection.append(searchInput, filterRow);
+    updateClearButton();
+    controlsSection.append(searchWrap, filterRow);
   }
 
   function renderRomList(): void {
