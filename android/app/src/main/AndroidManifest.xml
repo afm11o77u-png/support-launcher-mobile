@@ -36,6 +36,7 @@
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|navigation|keyboard"
             android:exported="false"
             android:launchMode="singleTop"
+            android:process=":emulator"
             android:screenOrientation="unspecified" />
 
         <service

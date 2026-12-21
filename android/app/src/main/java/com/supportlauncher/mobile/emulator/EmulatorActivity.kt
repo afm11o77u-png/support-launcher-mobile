@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
+import android.os.Process
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -31,6 +32,9 @@ import com.swordfish.libretrodroid.ShaderConfig
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -55,6 +59,7 @@ class EmulatorActivity : AppCompatActivity() {
     private var virtualPadVisible = true
     private var externalGamepadDetected = false
     private var activeAxisDpadKeys = emptySet<Int>()
+    private var isExiting = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -254,13 +259,15 @@ class EmulatorActivity : AppCompatActivity() {
 
     override fun onPause() {
         virtualController.releaseAll()
-        saveSram()
+        if (!isExiting) {
+            saveSram()
+        }
         super.onPause()
     }
 
     override fun onDestroy() {
-        saveSram()
         super.onDestroy()
+        Process.killProcess(Process.myPid())
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -330,8 +337,7 @@ class EmulatorActivity : AppCompatActivity() {
         runCatching {
             val bytes = retroView.serializeSRAM()
             if (bytes.isNotEmpty()) {
-                sramFile.parentFile?.mkdirs()
-                sramFile.writeBytes(bytes)
+                writeSramAtomically(sramFile, bytes)
             }
         }
     }
@@ -375,6 +381,7 @@ class EmulatorActivity : AppCompatActivity() {
                     }
                     9 -> {
                         saveSram()
+                        isExiting = true
                         finish()
                     }
                 }
@@ -582,6 +589,35 @@ class EmulatorActivity : AppCompatActivity() {
             return Intent(context, EmulatorActivity::class.java).apply {
                 putExtra(EXTRA_CONSOLE, console.id)
                 putExtra(EXTRA_ROM_FILE_NAME, romFileName)
+            }
+        }
+
+        internal fun writeSramAtomically(targetFile: File, bytes: ByteArray) {
+            val parent = targetFile.parentFile
+            parent?.mkdirs()
+            val tmpFile = File(parent, "${targetFile.name}.tmp")
+            try {
+                tmpFile.outputStream().use { out ->
+                    out.write(bytes)
+                    out.fd.sync()
+                }
+                try {
+                    Files.move(
+                        tmpFile.toPath(),
+                        targetFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE,
+                    )
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(
+                        tmpFile.toPath(),
+                        targetFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                }
+            } catch (t: Throwable) {
+                tmpFile.delete()
+                throw t
             }
         }
     }

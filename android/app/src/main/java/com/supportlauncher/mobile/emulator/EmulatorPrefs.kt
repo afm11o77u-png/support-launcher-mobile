@@ -4,7 +4,10 @@ import android.content.Context
 import org.json.JSONObject
 
 class EmulatorPrefs(context: Context) {
+    // Main-process preferences (favorites & recent played).
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    // Separate file for :emulator process settings so writes never clobber main-process state.
+    private val runtimePrefs = context.getSharedPreferences(RUNTIME_PREFS_NAME, Context.MODE_PRIVATE)
 
     fun isFavorite(console: EmulatorConsole, fileName: String): Boolean =
         gameKey(console, fileName) in getFavorites()
@@ -53,27 +56,59 @@ class EmulatorPrefs(context: Context) {
     }
 
     var shaderMode: String
-        get() = prefs.getString(KEY_SHADER, SHADER_SHARP) ?: SHADER_SHARP
-        set(value) = prefs.edit().putString(KEY_SHADER, value).apply()
+        get() = readRuntimeString(KEY_SHADER, SHADER_SHARP)
+        set(value) {
+            runtimePrefs.edit().putString(KEY_SHADER, value).commit()
+        }
 
     var touchOpacityPercent: Int
-        get() = prefs.getInt(KEY_TOUCH_OPACITY, 65).coerceIn(15, 100)
-        set(value) = prefs.edit().putInt(KEY_TOUCH_OPACITY, value.coerceIn(15, 100)).apply()
+        get() = readRuntimeInt(KEY_TOUCH_OPACITY, 65).coerceIn(15, 100)
+        set(value) {
+            runtimePrefs.edit().putInt(KEY_TOUCH_OPACITY, value.coerceIn(15, 100)).commit()
+        }
 
     var dpadMode: String
-        get() = normalizeDpadMode(prefs.getString(KEY_DPAD_MODE, DPAD_MODE_4WAY_LATEST))
-        set(value) = prefs.edit().putString(KEY_DPAD_MODE, normalizeDpadMode(value)).apply()
+        get() = normalizeDpadMode(readRuntimeString(KEY_DPAD_MODE, DPAD_MODE_4WAY_LATEST))
+        set(value) {
+            runtimePrefs.edit().putString(KEY_DPAD_MODE, normalizeDpadMode(value)).commit()
+        }
 
     var touchScalePercent: Int
-        get() = prefs.getInt(KEY_TOUCH_SCALE, DEFAULT_TOUCH_SCALE).coerceIn(MIN_TOUCH_SCALE, MAX_TOUCH_SCALE)
-        set(value) = prefs.edit().putInt(KEY_TOUCH_SCALE, value.coerceIn(MIN_TOUCH_SCALE, MAX_TOUCH_SCALE)).apply()
+        get() = readRuntimeInt(KEY_TOUCH_SCALE, DEFAULT_TOUCH_SCALE).coerceIn(MIN_TOUCH_SCALE, MAX_TOUCH_SCALE)
+        set(value) {
+            runtimePrefs.edit().putInt(KEY_TOUCH_SCALE, value.coerceIn(MIN_TOUCH_SCALE, MAX_TOUCH_SCALE)).commit()
+        }
 
     var virtualControllerEnabled: Boolean
-        get() = prefs.getBoolean(KEY_VIRTUAL_PAD, true)
-        set(value) = prefs.edit().putBoolean(KEY_VIRTUAL_PAD, value).apply()
+        get() = readRuntimeBoolean(KEY_VIRTUAL_PAD, true)
+        set(value) {
+            runtimePrefs.edit().putBoolean(KEY_VIRTUAL_PAD, value).commit()
+        }
+
+    private fun readRuntimeString(key: String, default: String): String {
+        if (runtimePrefs.contains(key)) {
+            return runtimePrefs.getString(key, default) ?: default
+        }
+        return prefs.getString(key, default) ?: default
+    }
+
+    private fun readRuntimeInt(key: String, default: Int): Int {
+        if (runtimePrefs.contains(key)) {
+            return runtimePrefs.getInt(key, default)
+        }
+        return prefs.getInt(key, default)
+    }
+
+    private fun readRuntimeBoolean(key: String, default: Boolean): Boolean {
+        if (runtimePrefs.contains(key)) {
+            return runtimePrefs.getBoolean(key, default)
+        }
+        return prefs.getBoolean(key, default)
+    }
 
     companion object {
         private const val PREFS_NAME = "slm_emulator_prefs"
+        private const val RUNTIME_PREFS_NAME = "slm_emulator_runtime_prefs"
         private const val KEY_FAVORITES = "favorites"
         private const val KEY_RECENT = "recent_played"
         private const val KEY_SHADER = "shader_mode"
