@@ -10,6 +10,7 @@ import android.util.AttributeSet
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
 
@@ -31,6 +32,26 @@ class VirtualControllerView @JvmOverloads constructor(
             invalidate()
         }
 
+    var dpadMode: String = EmulatorPrefs.DPAD_MODE_4WAY_LATEST
+        set(value) {
+            val normalized = EmulatorPrefs.normalizeDpadMode(value)
+            if (field != normalized) {
+                field = normalized
+                dpadTracker.clear()
+                releaseDpadKeys()
+            }
+        }
+
+    var scalePercent: Int = EmulatorPrefs.DEFAULT_TOUCH_SCALE
+        set(value) {
+            val clamped = value.coerceIn(EmulatorPrefs.MIN_TOUCH_SCALE, EmulatorPrefs.MAX_TOUCH_SCALE)
+            if (field != clamped) {
+                field = clamped
+                updateButtonLayout()
+                invalidate()
+            }
+        }
+
     var onKeyStateChanged: ((keyCode: Int, isDown: Boolean) -> Unit)? = null
 
     private data class PadButton(
@@ -46,6 +67,7 @@ class VirtualControllerView @JvmOverloads constructor(
     private var dpadRadius = 0f
 
     private val activeKeys = mutableSetOf<Int>()
+    private val dpadTracker = VirtualDpadTracker()
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -66,23 +88,23 @@ class VirtualControllerView @JvmOverloads constructor(
         buttons.clear()
         val w = width.toFloat()
         val h = height.toFloat()
-        if (w <= 0f || h <= 0f) return
-
-        val isLandscape = w > h
         val density = resources.displayMetrics.density
-        val padMargin = 20f * density
+        val metrics = VirtualControllerLayoutCalculator.compute(
+            width = w,
+            height = h,
+            density = density,
+            console = console,
+            scalePercent = scalePercent,
+        ) ?: return
 
-        val baseSize = min(w, h)
-        dpadRadius = (if (isLandscape) baseSize * 0.19f else w * 0.17f).coerceIn(56f * density, 104f * density)
+        dpadRadius = metrics.dpadRadius
+        dpadCenter[0] = metrics.dpadCenterX
+        dpadCenter[1] = metrics.dpadCenterY
 
-        val dpadX = padMargin + dpadRadius
-        val dpadY = h - padMargin - dpadRadius - (if (isLandscape) 12f * density else 32f * density)
-        dpadCenter[0] = dpadX
-        dpadCenter[1] = dpadY
-
-        val btnRadius = (dpadRadius * 0.38f).coerceIn(22f * density, 38f * density)
-        val rightCenterX = w - padMargin - btnRadius * 2.2f
-        val rightCenterY = dpadY
+        val btnRadius = metrics.btnRadius
+        val rightCenterX = metrics.rightCenterX
+        val rightCenterY = metrics.rightCenterY
+        val padMargin = metrics.padMargin
 
         if (console == EmulatorConsole.FC) {
             val spread = btnRadius * 1.45f
@@ -138,9 +160,9 @@ class VirtualControllerView @JvmOverloads constructor(
             )
 
             // L / R shoulder buttons
-            val shoulderW = btnRadius * 2.3f
-            val shoulderH = btnRadius * 1.05f
-            val shoulderY = (dpadY - dpadRadius - shoulderH - 18f * density).coerceAtLeast(12f * density)
+            val shoulderW = metrics.shoulderW
+            val shoulderH = metrics.shoulderH
+            val shoulderY = metrics.shoulderY
             buttons.add(
                 PadButton(
                     keyCode = KeyEvent.KEYCODE_BUTTON_L1,
@@ -160,9 +182,9 @@ class VirtualControllerView @JvmOverloads constructor(
         }
 
         // SELECT / START
-        val pillW = 58f * density
-        val pillH = 26f * density
-        val pillGap = 14f * density
+        val pillW = metrics.pillW
+        val pillH = metrics.pillH
+        val pillGap = metrics.pillGap
         val pillY = h - padMargin - pillH
         val midX = w * 0.5f
         buttons.add(
@@ -270,12 +292,24 @@ class VirtualControllerView @JvmOverloads constructor(
         }
 
         val nextKeys = mutableSetOf<Int>()
+        val dpadPointers = mutableListOf<VirtualDpadTracker.PointerPoint>()
         if (upIndex != -1) {
             for (i in 0 until event.pointerCount) {
                 if (i == upIndex) continue
-                collectKeysForPoint(event.getX(i), event.getY(i), nextKeys)
+                val x = event.getX(i)
+                val y = event.getY(i)
+                dpadPointers.add(
+                    VirtualDpadTracker.PointerPoint(
+                        pointerId = event.getPointerId(i),
+                        dx = x - dpadCenter[0],
+                        dy = y - dpadCenter[1],
+                    ),
+                )
+                collectButtonKeysForPoint(x, y, nextKeys)
             }
         }
+
+        nextKeys.addAll(dpadTracker.resolveKeys(dpadPointers, dpadRadius, dpadMode))
 
         val changed = nextKeys != activeKeys
         if (changed) {
@@ -290,17 +324,9 @@ class VirtualControllerView @JvmOverloads constructor(
         return true
     }
 
-    private fun collectKeysForPoint(x: Float, y: Float, out: MutableSet<Int>) {
-        // Check D-pad (with generous outer margin for thumb sliding)
-        val dx = x - dpadCenter[0]
-        val dy = y - dpadCenter[1]
-        val dist = hypot(dx, dy)
-        if (dpadRadius > 0f && dist <= dpadRadius * 1.45f) {
-            val deadzone = dpadRadius * 0.2f
-            if (dx <= -deadzone) out.add(KeyEvent.KEYCODE_DPAD_LEFT)
-            else if (dx >= deadzone) out.add(KeyEvent.KEYCODE_DPAD_RIGHT)
-            if (dy <= -deadzone) out.add(KeyEvent.KEYCODE_DPAD_UP)
-            else if (dy >= deadzone) out.add(KeyEvent.KEYCODE_DPAD_DOWN)
+    private fun collectButtonKeysForPoint(x: Float, y: Float, out: MutableSet<Int>) {
+        // Ignore points inside D-pad hit area so thumb slides don't trigger nearby buttons
+        if (dpadRadius > 0f && hypot(x - dpadCenter[0], y - dpadCenter[1]) <= dpadRadius * 1.45f) {
             return
         }
 
@@ -315,11 +341,220 @@ class VirtualControllerView @JvmOverloads constructor(
         }
     }
 
+    private fun releaseDpadKeys() {
+        val dpadKeys = activeKeys.filter {
+            it == KeyEvent.KEYCODE_DPAD_UP ||
+                it == KeyEvent.KEYCODE_DPAD_DOWN ||
+                it == KeyEvent.KEYCODE_DPAD_LEFT ||
+                it == KeyEvent.KEYCODE_DPAD_RIGHT
+        }
+        if (dpadKeys.isEmpty()) return
+        activeKeys.removeAll(dpadKeys.toSet())
+        for (key in dpadKeys) onKeyStateChanged?.invoke(key, false)
+        invalidate()
+    }
+
     fun releaseAll() {
+        dpadTracker.clear()
         if (activeKeys.isEmpty()) return
         val copy = activeKeys.toList()
         activeKeys.clear()
         for (key in copy) onKeyStateChanged?.invoke(key, false)
         invalidate()
+    }
+}
+
+/**
+ * Tracks D-pad touch pointers and resolves active DPAD KeyEvent codes.
+ * Supports 4-way latest-priority mode (with press-order stack) and 8-way mode.
+ */
+class VirtualDpadTracker {
+    data class PointerPoint(
+        val pointerId: Int,
+        val dx: Float,
+        val dy: Float,
+    )
+
+    private val fourWayStack = mutableListOf<Pair<Int, Int>>()
+
+    fun resolveKeys(
+        pointers: List<PointerPoint>,
+        dpadRadius: Float,
+        dpadMode: String,
+    ): Set<Int> {
+        if (dpadRadius <= 0f) {
+            fourWayStack.clear()
+            return emptySet()
+        }
+        val hitRadius = dpadRadius * 1.45f
+        val deadzone = dpadRadius * 0.2f
+
+        if (dpadMode == EmulatorPrefs.DPAD_MODE_8WAY) {
+            fourWayStack.clear()
+            val out = mutableSetOf<Int>()
+            for (p in pointers) {
+                if (hypot(p.dx, p.dy) > hitRadius) continue
+                if (p.dx <= -deadzone) out.add(KeyEvent.KEYCODE_DPAD_LEFT)
+                else if (p.dx >= deadzone) out.add(KeyEvent.KEYCODE_DPAD_RIGHT)
+                if (p.dy <= -deadzone) out.add(KeyEvent.KEYCODE_DPAD_UP)
+                else if (p.dy >= deadzone) out.add(KeyEvent.KEYCODE_DPAD_DOWN)
+            }
+            return out
+        }
+
+        // 4-way latest-priority mode
+        val currentDirs = LinkedHashMap<Int, Int>()
+        for (p in pointers) {
+            val dir = resolve4WayDirection(p.dx, p.dy, hitRadius, deadzone)
+            if (dir != null) {
+                currentDirs[p.pointerId] = dir
+            }
+        }
+
+        // Remove pointers that lifted, left the D-pad, or entered deadzone
+        fourWayStack.removeAll { (id, _) -> id !in currentDirs }
+
+        // Keep existing position if direction is unchanged; promote to latest if newly pressed or changed
+        for ((id, dir) in currentDirs) {
+            val existingIdx = fourWayStack.indexOfFirst { it.first == id }
+            if (existingIdx >= 0) {
+                if (fourWayStack[existingIdx].second != dir) {
+                    fourWayStack.removeAt(existingIdx)
+                    fourWayStack.add(id to dir)
+                }
+            } else {
+                fourWayStack.add(id to dir)
+            }
+        }
+
+        val activeDir = fourWayStack.lastOrNull()?.second
+        return if (activeDir != null) setOf(activeDir) else emptySet()
+    }
+
+    fun clear() {
+        fourWayStack.clear()
+    }
+
+    companion object {
+        fun resolve4WayDirection(
+            dx: Float,
+            dy: Float,
+            hitRadius: Float,
+            deadzone: Float,
+        ): Int? {
+            val dist = hypot(dx, dy)
+            if (dist > hitRadius || dist < deadzone) return null
+            return if (abs(dx) >= abs(dy)) {
+                if (dx < 0f) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+            } else {
+                if (dy < 0f) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN
+            }
+        }
+    }
+}
+
+data class VirtualControllerMetrics(
+    val effectiveScale: Float,
+    val dpadCenterX: Float,
+    val dpadCenterY: Float,
+    val dpadRadius: Float,
+    val btnRadius: Float,
+    val rightCenterX: Float,
+    val rightCenterY: Float,
+    val rightClusterLeftEdge: Float,
+    val rightClusterRightEdge: Float,
+    val shoulderW: Float,
+    val shoulderH: Float,
+    val shoulderY: Float,
+    val pillW: Float,
+    val pillH: Float,
+    val pillGap: Float,
+    val padMargin: Float,
+)
+
+object VirtualControllerLayoutCalculator {
+    fun compute(
+        width: Float,
+        height: Float,
+        density: Float,
+        console: EmulatorConsole,
+        scalePercent: Int,
+    ): VirtualControllerMetrics? {
+        if (width <= 0f || height <= 0f || density <= 0f) return null
+
+        val isLandscape = width > height
+        val padMargin = 20f * density
+        val requestedScale = scalePercent.coerceIn(
+            EmulatorPrefs.MIN_TOUCH_SCALE,
+            EmulatorPrefs.MAX_TOUCH_SCALE,
+        ) / 100f
+
+        val baseSize = min(width, height)
+        val baseDpadRadius = (if (isLandscape) baseSize * 0.19f else width * 0.17f)
+            .coerceIn(56f * density, 104f * density)
+        val baseBtnRadius = (baseDpadRadius * 0.38f).coerceIn(22f * density, 38f * density)
+        val bottomOffset = if (isLandscape) 12f * density else 32f * density
+
+        val rightHalfFactor = if (console == EmulatorConsole.FC) 1.45f * 0.85f + 1f else 2.4f
+        val leftHalfFactor = if (console == EmulatorConsole.FC) 1.45f * 0.7f + 1f else 2.4f
+        val rightSpanFactor = rightHalfFactor + leftHalfFactor
+
+        val availableWidth = (width - 2f * padMargin).coerceAtLeast(1f)
+        val minCenterGap = 16f * density
+        val baseHorizontalSpan = 2f * baseDpadRadius + baseBtnRadius * rightSpanFactor
+        val maxHorizontalSpan = (availableWidth - minCenterGap).coerceAtLeast(availableWidth * 0.5f)
+        val maxScaleX = maxHorizontalSpan / baseHorizontalSpan
+
+        val availableHeight = if (isLandscape) {
+            (height - 2f * padMargin).coerceAtLeast(1f)
+        } else {
+            (height * 0.52f - padMargin).coerceAtLeast(1f)
+        }
+        val fixedVerticalPad = bottomOffset + 12f * density +
+            (if (console == EmulatorConsole.FC) 0f else 18f * density)
+        val baseVerticalSpan = 2f * baseDpadRadius +
+            (if (console == EmulatorConsole.FC) 0f else baseBtnRadius * 1.05f)
+        val maxVerticalSpan = (availableHeight - fixedVerticalPad).coerceAtLeast(availableHeight * 0.5f)
+        val maxScaleY = maxVerticalSpan / baseVerticalSpan
+
+        val effectiveScale = min(requestedScale, min(maxScaleX, maxScaleY)).coerceAtLeast(0.4f)
+
+        val dpadRadius = baseDpadRadius * effectiveScale
+        val btnRadius = baseBtnRadius * effectiveScale
+        val dpadCenterX = padMargin + dpadRadius
+        val dpadCenterY = height - padMargin - dpadRadius - bottomOffset
+
+        val rightCenterX = width - padMargin - btnRadius * rightHalfFactor
+        val rightCenterY = dpadCenterY
+        val rightClusterLeftEdge = rightCenterX - btnRadius * leftHalfFactor
+        val rightClusterRightEdge = rightCenterX + btnRadius * rightHalfFactor
+
+        val shoulderW = btnRadius * 2.3f
+        val shoulderH = btnRadius * 1.05f
+        val shoulderY = (dpadCenterY - dpadRadius - shoulderH - 18f * density).coerceAtLeast(12f * density)
+
+        val rawPillW = 58f * density * effectiveScale
+        val pillH = 26f * density * effectiveScale
+        val pillGap = 14f * density * effectiveScale
+        val pillW = min(rawPillW, ((availableWidth - pillGap) * 0.5f).coerceAtLeast(24f * density))
+
+        return VirtualControllerMetrics(
+            effectiveScale = effectiveScale,
+            dpadCenterX = dpadCenterX,
+            dpadCenterY = dpadCenterY,
+            dpadRadius = dpadRadius,
+            btnRadius = btnRadius,
+            rightCenterX = rightCenterX,
+            rightCenterY = rightCenterY,
+            rightClusterLeftEdge = rightClusterLeftEdge,
+            rightClusterRightEdge = rightClusterRightEdge,
+            shoulderW = shoulderW,
+            shoulderH = shoulderH,
+            shoulderY = shoulderY,
+            pillW = pillW,
+            pillH = pillH,
+            pillGap = pillGap,
+            padMargin = padMargin,
+        )
     }
 }

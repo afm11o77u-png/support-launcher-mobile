@@ -122,6 +122,8 @@ class EmulatorActivity : AppCompatActivity() {
         virtualController = VirtualControllerView(this).apply {
             this.console = this@EmulatorActivity.console
             this.opacityPercent = prefs.touchOpacityPercent
+            this.dpadMode = prefs.dpadMode
+            this.scalePercent = prefs.touchScalePercent
             visibility = if (virtualPadVisible) View.VISIBLE else View.GONE
             onKeyStateChanged = { keyCode, isDown ->
                 val action = if (isDown) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
@@ -343,6 +345,8 @@ class EmulatorActivity : AppCompatActivity() {
             "クイックロード (スロット選択)",
             "早送り切替 (現在: ${currentSpeed}x)",
             padLabel,
+            "十字キー: ${dpadModeLabel(prefs.dpadMode)}",
+            "タッチキーの大きさ (${prefs.touchScalePercent}%)",
             "仮想パッド透過度 (${prefs.touchOpacityPercent}%)",
             "画面フィルタ切替 (現在: ${shaderLabel(prefs.shaderMode)})",
             "本体リセット",
@@ -361,13 +365,15 @@ class EmulatorActivity : AppCompatActivity() {
                         prefs.virtualControllerEnabled = virtualPadVisible
                         virtualController.visibility = if (virtualPadVisible) View.VISIBLE else View.GONE
                     }
-                    4 -> showOpacityDialog()
-                    5 -> showShaderDialog()
-                    6 -> {
+                    4 -> showDpadModeDialog()
+                    5 -> showTouchScaleDialog()
+                    6 -> showOpacityDialog()
+                    7 -> showShaderDialog()
+                    8 -> {
                         retroView.reset()
                         Toast.makeText(this, "リセットしました", Toast.LENGTH_SHORT).show()
                     }
-                    7 -> {
+                    9 -> {
                         saveSram()
                         finish()
                     }
@@ -457,6 +463,79 @@ class EmulatorActivity : AppCompatActivity() {
                 virtualController.opacityPercent = prefs.touchOpacityPercent
             }
             .show()
+    }
+
+    private fun showDpadModeDialog() {
+        val modes = listOf(
+            EmulatorPrefs.DPAD_MODE_4WAY_LATEST,
+            EmulatorPrefs.DPAD_MODE_8WAY,
+        )
+        val labels = modes.map { dpadModeLabel(it) }.toTypedArray()
+        val currentIdx = modes.indexOf(prefs.dpadMode).coerceAtLeast(0)
+
+        AlertDialog.Builder(this)
+            .setTitle("十字キー入力モード")
+            .setSingleChoiceItems(labels, currentIdx) { dialog, idx ->
+                val mode = modes[idx]
+                prefs.dpadMode = mode
+                virtualController.dpadMode = mode
+                dialog.dismiss()
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun showTouchScaleDialog() {
+        val density = resources.displayMetrics.density
+        val pad = (20 * density).toInt()
+        val step = 10
+        val maxSteps = (EmulatorPrefs.MAX_TOUCH_SCALE - EmulatorPrefs.MIN_TOUCH_SCALE) / step
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+        val label = TextView(this).apply {
+            text = "大きさ: ${prefs.touchScalePercent}%"
+            textSize = 15f
+        }
+        val seekBar = SeekBar(this).apply {
+            max = maxSteps
+            progress = ((prefs.touchScalePercent - EmulatorPrefs.MIN_TOUCH_SCALE) / step).coerceIn(0, maxSteps)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                    val pct = EmulatorPrefs.MIN_TOUCH_SCALE + value * step
+                    label.text = "大きさ: $pct%"
+                    virtualController.scalePercent = pct
+                    if (fromUser) {
+                        prefs.touchScalePercent = pct
+                    }
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        container.addView(label)
+        container.addView(seekBar)
+
+        AlertDialog.Builder(this)
+            .setTitle("タッチキーの大きさ")
+            .setView(container)
+            .setNeutralButton("100%に戻す") { _, _ ->
+                prefs.touchScalePercent = EmulatorPrefs.DEFAULT_TOUCH_SCALE
+                virtualController.scalePercent = EmulatorPrefs.DEFAULT_TOUCH_SCALE
+            }
+            .setPositiveButton("OK") { _, _ ->
+                val pct = EmulatorPrefs.MIN_TOUCH_SCALE + seekBar.progress * step
+                prefs.touchScalePercent = pct
+                virtualController.scalePercent = pct
+            }
+            .show()
+    }
+
+    private fun dpadModeLabel(mode: String): String = when (mode) {
+        EmulatorPrefs.DPAD_MODE_8WAY -> "8方向（斜めあり）"
+        else -> "4方向（後押し優先）"
     }
 
     private fun showShaderDialog() {
