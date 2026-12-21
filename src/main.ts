@@ -61,12 +61,12 @@ const main = h("main");
 main.append(youtubePanel, notesPanel, guidesPanel, gamesPanel);
 const tabs = h("nav", { class: "tabs" });
 const tabButtons = {
-  youtube: h("button", { class: "tab active", type: "button", text: "YouTube" }),
   notes: h("button", { class: "tab", type: "button", text: "メモ" }),
   guides: h("button", { class: "tab", type: "button", text: "手順書" }),
   games: h("button", { class: "tab", type: "button", text: "ゲーム" }),
+  youtube: h("button", { class: "tab active", type: "button", text: "YouTube" }),
 };
-tabs.append(tabButtons.youtube, tabButtons.notes, tabButtons.guides, tabButtons.games);
+tabs.append(tabButtons.notes, tabButtons.guides, tabButtons.games, tabButtons.youtube);
 const settingsLayer = h("div", { class: "overlay", hidden: true });
 app.append(header, status, main, tabs, settingsLayer);
 

@@ -514,6 +514,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupUiListeners() {
+        binding.bottomNav.selectedItemId = R.id.nav_youtube
         binding.bottomNav.setOnItemSelectedListener { item ->
             switchTab(item.itemId)
             true
