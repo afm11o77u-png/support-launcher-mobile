@@ -12,6 +12,7 @@
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
+        android:largeHeap="true"
         android:roundIcon="@drawable/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.SupportLauncherMobile"
@@ -29,6 +30,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".emulator.EmulatorActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|navigation|keyboard"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:screenOrientation="unspecified" />
 
         <service
             android:name=".youtube.MediaPlaybackService"

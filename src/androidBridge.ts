@@ -1,5 +1,7 @@
+import { parseGamesState } from "./domain/games";
 import { parseGuideDocument, parseGuideIndex } from "./domain/guides";
 import { asNote, type Note } from "./domain/notes";
+import type { GamesHandle } from "./ui/games";
 import type { GuidesHandle } from "./ui/guides";
 import type { NotesHandle } from "./ui/notes";
 
@@ -8,14 +10,22 @@ export interface AndroidNativeBridge {
   onNotesChanged(notesJson: string): void;
   onOpenGuide(fileName: string): void;
   onRequestSync?(): void;
+  onRequestGamesState?(): void;
+  onInstallRomPack?(consoleId: string): void;
+  onCancelRomPackInstall?(): void;
+  onDeleteRomPack?(consoleId: string): void;
+  onLaunchGame?(consoleId: string, fileName: string): void;
+  onToggleFavoriteGame?(consoleId: string, fileName: string): void;
 }
 
 export interface AndroidWebApi {
-  setTab(tab: "notes" | "guides"): void;
+  setTab(tab: "notes" | "guides" | "games"): void;
   setNotes(notesJson: string): void;
   getNotesJson(): string;
   setGuideEntries(indexJson: string): void;
   showGuideDocument(docJson: string | null, error?: string): void;
+  setGamesState(stateJson: string): void;
+  onEmulatorProgress(progressJson: string): void;
 }
 
 declare global {
@@ -32,7 +42,8 @@ export function hasAndroidBridge(): boolean {
 export function installAndroidBridge(deps: {
   notes: NotesHandle;
   guides: GuidesHandle;
-  showTab: (name: "youtube" | "notes" | "guides") => void;
+  games: GamesHandle;
+  showTab: (name: "youtube" | "notes" | "guides" | "games") => void;
   saveNotes: (notes: Note[]) => void;
 }): void {
   const bridge = window.AndroidBridge;
@@ -78,6 +89,20 @@ export function installAndroidBridge(deps: {
       const parsed = parseGuideDocument(docJson);
       if (!parsed.ok) deps.guides.showDocument(null, parsed.error);
       else deps.guides.showDocument(parsed.document);
+    },
+    setGamesState(stateJson) {
+      const parsed = parseGamesState(stateJson);
+      if (parsed) deps.games.setState(parsed);
+    },
+    onEmulatorProgress(progressJson) {
+      try {
+        const parsed = JSON.parse(progressJson) as unknown;
+        if (parsed && typeof parsed === "object") {
+          deps.games.setProgress(parsed as Parameters<GamesHandle["setProgress"]>[0]);
+        }
+      } catch {
+        /* ignore malformed payload */
+      }
     },
   };
 

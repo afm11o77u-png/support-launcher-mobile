@@ -33,6 +33,7 @@ import {
   type Settings,
 } from "./storage";
 import "./style.css";
+import { mountGames } from "./ui/games";
 import { mountGuides } from "./ui/guides";
 import { mountNotes } from "./ui/notes";
 import { renderSettings } from "./ui/settings";
@@ -55,21 +56,24 @@ const status = h("div", { class: "status", attrs: { role: "status" } });
 const youtubePanel = h("section", { class: "panel" });
 const notesPanel = h("section", { class: "panel", hidden: true });
 const guidesPanel = h("section", { class: "panel", hidden: true });
+const gamesPanel = h("section", { class: "panel", hidden: true });
 const main = h("main");
-main.append(youtubePanel, notesPanel, guidesPanel);
+main.append(youtubePanel, notesPanel, guidesPanel, gamesPanel);
 const tabs = h("nav", { class: "tabs" });
 const tabButtons = {
   youtube: h("button", { class: "tab active", type: "button", text: "YouTube" }),
   notes: h("button", { class: "tab", type: "button", text: "メモ" }),
   guides: h("button", { class: "tab", type: "button", text: "手順書" }),
+  games: h("button", { class: "tab", type: "button", text: "ゲーム" }),
 };
-tabs.append(tabButtons.youtube, tabButtons.notes, tabButtons.guides);
+tabs.append(tabButtons.youtube, tabButtons.notes, tabButtons.guides, tabButtons.games);
 const settingsLayer = h("div", { class: "overlay", hidden: true });
 app.append(header, status, main, tabs, settingsLayer);
 
 const youtube = mountYouTube(youtubePanel);
 const notes = mountNotes(notesPanel);
 const guides = mountGuides(guidesPanel);
+const games = mountGames(gamesPanel, isAndroid);
 let meta: PlaybackMeta = loadMeta();
 let busy = false;
 
@@ -86,10 +90,11 @@ function setStatus(message: string, isError = false): void {
   saveStatus({ at: nowIso(), message });
 }
 
-function showTab(name: "youtube" | "notes" | "guides"): void {
+function showTab(name: "youtube" | "notes" | "guides" | "games"): void {
   youtubePanel.hidden = name !== "youtube";
   notesPanel.hidden = name !== "notes";
   guidesPanel.hidden = name !== "guides";
+  gamesPanel.hidden = name !== "games";
   for (const [key, button] of Object.entries(tabButtons)) button.classList.toggle("active", key === name);
 }
 
@@ -101,6 +106,13 @@ tabButtons.guides.addEventListener("click", () => {
     void refreshGuideIndex();
   }
 });
+tabButtons.games.addEventListener("click", () => showTab("games"));
+
+games.onInstallPack((consoleId) => window.AndroidBridge?.onInstallRomPack?.(consoleId));
+games.onCancelInstall(() => window.AndroidBridge?.onCancelRomPackInstall?.());
+games.onDeletePack((consoleId) => window.AndroidBridge?.onDeleteRomPack?.(consoleId));
+games.onLaunchGame((rom) => window.AndroidBridge?.onLaunchGame?.(rom.console, rom.fileName));
+games.onToggleFavorite((rom) => window.AndroidBridge?.onToggleFavoriteGame?.(rom.console, rom.fileName));
 
 youtube.onBook((book) => saveShortcuts(book));
 notes.onChange((list) => {
@@ -376,7 +388,7 @@ if (isAndroid) {
   status.hidden = true;
   tabs.hidden = true;
   showTab("notes");
-  installAndroidBridge({ notes, guides, showTab, saveNotes });
+  installAndroidBridge({ notes, guides, games, showTab, saveNotes });
 } else if (readToken()) {
   void syncAll();
 }

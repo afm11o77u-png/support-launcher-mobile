@@ -53,6 +53,13 @@ import com.supportlauncher.mobile.data.SecurePrefs
 import com.supportlauncher.mobile.data.SyncCache
 import com.supportlauncher.mobile.databinding.ActivityMainBinding
 import com.supportlauncher.mobile.drive.GoogleDriveClient
+import com.supportlauncher.mobile.emulator.EmulatorActivity
+import com.supportlauncher.mobile.emulator.EmulatorConsole
+import com.supportlauncher.mobile.emulator.EmulatorPaths
+import com.supportlauncher.mobile.emulator.EmulatorPrefs
+import com.supportlauncher.mobile.emulator.PackInstallProgress
+import com.supportlauncher.mobile.emulator.RomLibraryManager
+import com.supportlauncher.mobile.emulator.RomPackInstaller
 import com.supportlauncher.mobile.sync.AndroidReleaseInfo
 import com.supportlauncher.mobile.sync.PlaybackResumeEvaluator
 import com.supportlauncher.mobile.sync.PlaybackState
@@ -68,10 +75,13 @@ import com.supportlauncher.mobile.youtube.MiniPlayerEvaluator
 import com.supportlauncher.mobile.youtube.PictureInPictureEvaluator
 import com.supportlauncher.mobile.youtube.YouTubeJsObserver
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 
@@ -83,6 +93,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var oauth: GoogleLoopbackOAuth
     private lateinit var drive: GoogleDriveClient
     private lateinit var updater: AppUpdater
+    private lateinit var emulatorPrefs: EmulatorPrefs
+    private lateinit var romPackInstaller: RomPackInstaller
+    private var romPackInstallJob: Job? = null
+
+    private val emulatorLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        pushGamesStateToWebView()
+    }
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -175,6 +194,8 @@ class MainActivity : AppCompatActivity() {
         oauth = GoogleLoopbackOAuth(prefs, httpClient)
         drive = GoogleDriveClient(httpClient) { oauth.getValidAccessToken() }
         updater = AppUpdater(httpClient)
+        emulatorPrefs = EmulatorPrefs(this)
+        romPackInstaller = RomPackInstaller(filesDir, httpClient, drive) { prefs.isSignedIn() }
 
         setupYoutubeWebView()
         setupYoutubeBrowseWebView()
@@ -465,6 +486,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupAppWebView() {
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .addPathHandler("/boxarts/", BoxartsPathHandler(EmulatorPaths.boxartsRootDir(filesDir)))
             .build()
 
         val wv = binding.appWebView
@@ -656,7 +678,7 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
-                    if ((activeTabId == R.id.nav_notes || activeTabId == R.id.nav_guides) && binding.appWebView.canGoBack()) {
+                    if ((activeTabId == R.id.nav_notes || activeTabId == R.id.nav_guides || activeTabId == R.id.nav_games) && binding.appWebView.canGoBack()) {
                         binding.appWebView.goBack()
                         return
                     }
@@ -668,15 +690,27 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchTab(tabId: Int) {
         activeTabId = tabId
+        val isWebTab = tabId == R.id.nav_notes || tabId == R.id.nav_guides || tabId == R.id.nav_games
         binding.youtubeContainer.visibility = if (tabId == R.id.nav_youtube) View.VISIBLE else View.GONE
-        binding.webContainer.visibility = if (tabId == R.id.nav_notes || tabId == R.id.nav_guides) View.VISIBLE else View.GONE
+        binding.webContainer.visibility = if (isWebTab) View.VISIBLE else View.GONE
         binding.settingsContainer.visibility = if (tabId == R.id.nav_settings) View.VISIBLE else View.GONE
 
-        if (tabId == R.id.nav_notes || tabId == R.id.nav_guides) {
-            val webTab = if (tabId == R.id.nav_notes) "notes" else "guides"
-            binding.tvWebTabTitle.text = if (tabId == R.id.nav_notes) "メモ" else "手順書"
+        if (isWebTab) {
+            val webTab = when (tabId) {
+                R.id.nav_notes -> "notes"
+                R.id.nav_guides -> "guides"
+                else -> "games"
+            }
+            binding.tvWebTabTitle.text = when (tabId) {
+                R.id.nav_notes -> "メモ"
+                R.id.nav_guides -> "手順書"
+                else -> "ゲーム (FC/SFC)"
+            }
             if (webReady) {
                 binding.appWebView.evaluateJavascript("window.__slmAndroid?.setTab('$webTab')", null)
+            }
+            if (tabId == R.id.nav_games) {
+                pushGamesStateToWebView()
             }
         }
         if (tabId == R.id.nav_guides && prefs.isSignedIn()) {
@@ -1247,8 +1281,13 @@ class MainActivity : AppCompatActivity() {
                 webReady = true
                 cache.readNotesArray()?.let { pushNotesToWebView(it) }
                 cache.readGuideIndex()?.let { pushGuideIndexToWebView(it) }
-                if (activeTabId == R.id.nav_notes || activeTabId == R.id.nav_guides) {
-                    val tab = if (activeTabId == R.id.nav_notes) "notes" else "guides"
+                pushGamesStateToWebView()
+                if (activeTabId == R.id.nav_notes || activeTabId == R.id.nav_guides || activeTabId == R.id.nav_games) {
+                    val tab = when (activeTabId) {
+                        R.id.nav_notes -> "notes"
+                        R.id.nav_guides -> "guides"
+                        else -> "games"
+                    }
                     binding.appWebView.evaluateJavascript("window.__slmAndroid?.setTab('$tab')", null)
                 }
             }
@@ -1294,6 +1333,122 @@ class MainActivity : AppCompatActivity() {
                     binding.appWebView.evaluateJavascript("window.__slmAndroid?.showGuideDocument($qDoc, $qErr)", null)
                 }
             }
+        }
+
+        @JavascriptInterface
+        fun onRequestGamesState() {
+            runOnUiThread { pushGamesStateToWebView() }
+        }
+
+        @JavascriptInterface
+        fun onInstallRomPack(consoleId: String) {
+            val console = EmulatorConsole.fromId(consoleId) ?: return
+            runOnUiThread {
+                if (romPackInstallJob?.isActive == true) {
+                    Toast.makeText(this@MainActivity, "別のパックを導入中です。", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                romPackInstallJob = lifecycleScope.launch {
+                    runCatching {
+                        romPackInstaller.installConsolePack(console) { progress ->
+                            runOnUiThread { pushEmulatorProgressToWebView(progress) }
+                        }
+                    }
+                    pushGamesStateToWebView()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onCancelRomPackInstall() {
+            romPackInstaller.requestCancel()
+        }
+
+        @JavascriptInterface
+        fun onDeleteRomPack(consoleId: String) {
+            val console = EmulatorConsole.fromId(consoleId) ?: return
+            lifecycleScope.launch(Dispatchers.IO) {
+                romPackInstaller.deleteConsolePack(console)
+                withContext(Dispatchers.Main) {
+                    pushGamesStateToWebView()
+                    Toast.makeText(this@MainActivity, "${console.displayName} パックを削除しました。", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onToggleFavoriteGame(consoleId: String, fileName: String) {
+            val console = EmulatorConsole.fromId(consoleId) ?: return
+            emulatorPrefs.toggleFavorite(console, fileName)
+            runOnUiThread { pushGamesStateToWebView() }
+        }
+
+        @JavascriptInterface
+        fun onLaunchGame(consoleId: String, fileName: String) {
+            val console = EmulatorConsole.fromId(consoleId) ?: return
+            val romFile = File(EmulatorPaths.romsDir(filesDir, console), fileName)
+            if (!romFile.isFile) {
+                runOnUiThread {
+                    Toast.makeText(this@MainActivity, "ROM ファイルが見つかりません。", Toast.LENGTH_SHORT).show()
+                    pushGamesStateToWebView()
+                }
+                return
+            }
+            emulatorPrefs.markPlayed(console, fileName)
+            runOnUiThread {
+                emulatorLauncher.launch(EmulatorActivity.createIntent(this@MainActivity, console, fileName))
+            }
+        }
+    }
+
+    private fun pushGamesStateToWebView() {
+        if (!webReady) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            val json = RomLibraryManager.buildGamesStateJson(filesDir, emulatorPrefs)
+            val quoted = JSONObject.quote(json)
+            withContext(Dispatchers.Main) {
+                if (!isDestroyed && !isFinishing) {
+                    binding.appWebView.evaluateJavascript("window.__slmAndroid?.setGamesState($quoted)", null)
+                }
+            }
+        }
+    }
+
+    private fun pushEmulatorProgressToWebView(progress: PackInstallProgress) {
+        if (!webReady || isDestroyed || isFinishing) return
+        val obj = JSONObject().apply {
+            put("console", progress.console.id)
+            put("phase", progress.phase)
+            put("message", progress.message)
+            put("percent", progress.percent)
+            put("indeterminate", progress.indeterminate)
+            put("active", progress.active)
+            if (progress.error != null) put("error", progress.error)
+        }
+        val quoted = JSONObject.quote(obj.toString())
+        binding.appWebView.evaluateJavascript("window.__slmAndroid?.onEmulatorProgress($quoted)", null)
+    }
+
+    private class BoxartsPathHandler(private val boxartsRoot: File) : WebViewAssetLoader.PathHandler {
+        override fun handle(path: String): WebResourceResponse? {
+            val clean = path.trimStart('/')
+            val parts = clean.split('/', limit = 2)
+            if (parts.size != 2) return null
+            val console = EmulatorConsole.fromId(parts[0]) ?: return null
+            val fileName = parts[1]
+            if (fileName.isBlank() || fileName.contains("..") || fileName.contains('/') || fileName.contains('\\')) {
+                return null
+            }
+            val file = File(File(boxartsRoot, console.id), fileName)
+            if (!file.isFile) return null
+            val mime = when (file.extension.lowercase()) {
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                else -> "image/jpeg"
+            }
+            return runCatching {
+                WebResourceResponse(mime, null, FileInputStream(file))
+            }.getOrNull()
         }
     }
 

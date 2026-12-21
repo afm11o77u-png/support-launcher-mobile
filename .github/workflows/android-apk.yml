@@ -48,6 +48,9 @@ jobs:
         with:
           gradle-version: 8.10.2
 
+      - name: Fetch Libretro FC/SFC cores
+        run: bash scripts/fetch-libretro-cores.sh
+
       - name: Prepare release keystore
         id: keystore
         env:

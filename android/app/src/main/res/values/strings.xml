@@ -4,5 +4,6 @@
     <string name="tab_youtube">YouTube</string>
     <string name="tab_notes">メモ</string>
     <string name="tab_guides">手順書</string>
+    <string name="tab_games">ゲーム</string>
     <string name="tab_settings">設定</string>
 </resources>

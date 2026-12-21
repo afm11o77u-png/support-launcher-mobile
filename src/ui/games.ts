@@ -1,0 +1,375 @@
+import {
+  emptyGamesState,
+  filterRoms,
+  recentRoms,
+  type EmulatorProgress,
+  type GameConsole,
+  type GamesState,
+  type RomEntry,
+} from "../domain/games";
+import { clear, h } from "./dom";
+
+export interface GamesHandle {
+  setState(state: GamesState): void;
+  setProgress(progress: EmulatorProgress): void;
+  onInstallPack(listener: (consoleId: GameConsole) => void): void;
+  onCancelInstall(listener: () => void): void;
+  onDeletePack(listener: (consoleId: GameConsole) => void): void;
+  onLaunchGame(listener: (rom: RomEntry) => void): void;
+  onToggleFavorite(listener: (rom: RomEntry) => void): void;
+}
+
+const PAGE_SIZE = 120;
+
+export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
+  let state: GamesState = emptyGamesState();
+  let progress: EmulatorProgress | null = null;
+  let consoleFilter: "all" | GameConsole = "all";
+  let favoritesOnly = false;
+  let viewMode: "grid" | "list" = "grid";
+  let searchQuery = "";
+  let visibleLimit = PAGE_SIZE;
+
+  let installListener: (consoleId: GameConsole) => void = () => undefined;
+  let cancelListener: () => void = () => undefined;
+  let deleteListener: (consoleId: GameConsole) => void = () => undefined;
+  let launchListener: (rom: RomEntry) => void = () => undefined;
+  let favoriteListener: (rom: RomEntry) => void = () => undefined;
+
+  if (!isAndroid) {
+    root.append(
+      h("div", {
+        class: "banner",
+        text: "FC / SFC ネイティブエミュレーターと ROM パック導入は Android アプリ専用機能です。Android 版サポートランチャーからご利用ください。",
+      }),
+    );
+    return {
+      setState: () => undefined,
+      setProgress: () => undefined,
+      onInstallPack: () => undefined,
+      onCancelInstall: () => undefined,
+      onDeletePack: () => undefined,
+      onLaunchGame: () => undefined,
+      onToggleFavorite: () => undefined,
+    };
+  }
+
+  const packSection = h("div", { class: "game-packs" });
+  const progressBox = h("div", { class: "game-progress", hidden: true });
+  const recentSection = h("div", { class: "stack", hidden: true });
+  const controlsSection = h("div", { class: "stack" });
+  const listSection = h("div", { class: "stack" });
+
+  const searchInput = h("input", {
+    attrs: {
+      type: "search",
+      placeholder: "タイトル検索（ひらがな・カタカナ対応）",
+      "aria-label": "ゲームタイトル検索",
+    },
+  }) as HTMLInputElement;
+
+  searchInput.addEventListener("input", () => {
+    searchQuery = searchInput.value;
+    visibleLimit = PAGE_SIZE;
+    renderRomList();
+  });
+
+  root.append(packSection, progressBox, recentSection, controlsSection, listSection);
+
+  function renderPacks(): void {
+    clear(packSection);
+    const items: Array<{ id: GameConsole; title: string; installLabel: string }> = [
+      { id: "fc", title: "FC (ファミコン)", installLabel: "FCパック導入" },
+      { id: "sfc", title: "SFC (スーパーファミコン)", installLabel: "SFCパック導入" },
+    ];
+    const busy = Boolean(progress?.active);
+
+    for (const item of items) {
+      const info = state.packs[item.id];
+      const card = h("div", { class: "pack-card" });
+      const header = h("div", { class: "pack-head" });
+      header.append(
+        h("strong", { text: item.title }),
+        h("span", {
+          class: info.installed ? "pack-badge ok" : "pack-badge",
+          text: info.installed ? `導入済み (${info.romCount}本 / 画像${info.boxartCount}枚)` : "未導入",
+        }),
+      );
+
+      const actions = h("div", { class: "row tight" });
+      const installBtn = h("button", {
+        class: "primary",
+        type: "button",
+        text: info.installed ? "再導入" : item.installLabel,
+      }) as HTMLButtonElement;
+      installBtn.disabled = busy;
+      installBtn.addEventListener("click", () => installListener(item.id));
+      actions.append(installBtn);
+
+      if (info.installed) {
+        const deleteBtn = h("button", {
+          class: "danger",
+          type: "button",
+          text: "削除",
+        }) as HTMLButtonElement;
+        deleteBtn.disabled = busy;
+        deleteBtn.addEventListener("click", () => {
+          if (window.confirm(`${item.title} の ROM とパッケージ画像を削除しますか？（セーブデータは残ります）`)) {
+            deleteListener(item.id);
+          }
+        });
+        actions.append(deleteBtn);
+      }
+
+      card.append(header, actions);
+      packSection.append(card);
+    }
+  }
+
+  function renderProgress(): void {
+    clear(progressBox);
+    if (!progress || (!progress.active && !progress.error && progress.phase !== "done")) {
+      progressBox.hidden = true;
+      return;
+    }
+    progressBox.hidden = false;
+    progressBox.classList.toggle("error", Boolean(progress.error));
+
+    const top = h("div", { class: "pack-head" });
+    top.append(h("span", { text: progress.message }));
+    if (progress.active) {
+      const cancelBtn = h("button", { class: "ghost", type: "button", text: "中止" });
+      cancelBtn.addEventListener("click", () => cancelListener());
+      top.append(cancelBtn);
+    }
+    progressBox.append(top);
+
+    if (progress.active) {
+      const barWrap = h("div", { class: "progress-track" });
+      const barFill = h("div", {
+        class: progress.indeterminate ? "progress-fill indeterminate" : "progress-fill",
+      });
+      if (!progress.indeterminate) {
+        barFill.style.width = `${Math.max(0, Math.min(100, progress.percent))}%`;
+      }
+      barWrap.append(barFill);
+      progressBox.append(barWrap);
+    }
+  }
+
+  function renderRecent(): void {
+    clear(recentSection);
+    const recents = recentRoms(state.roms, 10);
+    if (!recents.length) {
+      recentSection.hidden = true;
+      return;
+    }
+    recentSection.hidden = false;
+    recentSection.append(h("div", { class: "section-label", text: "最近遊んだゲーム" }));
+    const strip = h("div", { class: "recent-strip" });
+    for (const rom of recents) {
+      const chip = h("button", { class: "recent-card", type: "button" });
+      if (rom.boxartUrl) {
+        chip.append(
+          h("img", {
+            class: "recent-thumb",
+            attrs: { src: rom.boxartUrl, alt: rom.title, loading: "lazy" },
+          }),
+        );
+      } else {
+        chip.append(h("div", { class: "recent-thumb placeholder", text: rom.console.toUpperCase() }));
+      }
+      chip.append(h("span", { class: "recent-title", text: rom.title }));
+      chip.addEventListener("click", () => launchListener(rom));
+      strip.append(chip);
+    }
+    recentSection.append(strip);
+  }
+
+  function renderControls(): void {
+    clear(controlsSection);
+    const filterRow = h("div", { class: "chip-row" });
+
+    const filters: Array<{ label: string; active: boolean; onClick: () => void }> = [
+      {
+        label: "すべて",
+        active: consoleFilter === "all" && !favoritesOnly,
+        onClick: () => {
+          consoleFilter = "all";
+          favoritesOnly = false;
+          visibleLimit = PAGE_SIZE;
+          renderControls();
+          renderRomList();
+        },
+      },
+      {
+        label: "FC",
+        active: consoleFilter === "fc",
+        onClick: () => {
+          consoleFilter = consoleFilter === "fc" ? "all" : "fc";
+          visibleLimit = PAGE_SIZE;
+          renderControls();
+          renderRomList();
+        },
+      },
+      {
+        label: "SFC",
+        active: consoleFilter === "sfc",
+        onClick: () => {
+          consoleFilter = consoleFilter === "sfc" ? "all" : "sfc";
+          visibleLimit = PAGE_SIZE;
+          renderControls();
+          renderRomList();
+        },
+      },
+      {
+        label: favoritesOnly ? "★ お気に入り" : "☆ お気に入り",
+        active: favoritesOnly,
+        onClick: () => {
+          favoritesOnly = !favoritesOnly;
+          visibleLimit = PAGE_SIZE;
+          renderControls();
+          renderRomList();
+        },
+      },
+      {
+        label: viewMode === "grid" ? "リスト表示" : "グリッド表示",
+        active: false,
+        onClick: () => {
+          viewMode = viewMode === "grid" ? "list" : "grid";
+          renderControls();
+          renderRomList();
+        },
+      },
+    ];
+
+    for (const f of filters) {
+      const btn = h("button", {
+        class: f.active ? "chip active" : "chip",
+        type: "button",
+        text: f.label,
+      });
+      btn.addEventListener("click", f.onClick);
+      filterRow.append(btn);
+    }
+
+    controlsSection.append(searchInput, filterRow);
+  }
+
+  function renderRomList(): void {
+    clear(listSection);
+    if (!state.roms.length) {
+      listSection.append(
+        h("p", {
+          class: "empty",
+          text: "ゲームがまだありません。上の「FCパック導入」または「SFCパック導入」からダウンロードしてください。",
+        }),
+      );
+      return;
+    }
+
+    const filtered = filterRoms(state.roms, {
+      consoleFilter,
+      query: searchQuery,
+      favoritesOnly,
+    });
+
+    listSection.append(h("div", { class: "muted", text: `${filtered.length} 本のゲーム` }));
+    if (!filtered.length) {
+      listSection.append(h("p", { class: "empty", text: "条件に一致するゲームがありません。" }));
+      return;
+    }
+
+    const container = h("div", { class: viewMode === "grid" ? "game-grid" : "game-list" });
+    const slice = filtered.slice(0, visibleLimit);
+    const frag = document.createDocumentFragment();
+
+    for (const rom of slice) {
+      const card = h("div", { class: viewMode === "grid" ? "game-card" : "game-row" });
+      const playArea = h("button", { class: "game-launch", type: "button" });
+      if (rom.boxartUrl) {
+        playArea.append(
+          h("img", {
+            class: "game-thumb",
+            attrs: { src: rom.boxartUrl, alt: rom.title, loading: "lazy" },
+          }),
+        );
+      } else {
+        playArea.append(h("div", { class: "game-thumb placeholder", text: rom.console.toUpperCase() }));
+      }
+
+      const meta = h("div", { class: "game-meta" });
+      meta.append(h("div", { class: "game-title", text: rom.title }));
+      const badges = h("div", { class: "game-badges" });
+      badges.append(h("span", { class: "console-tag", text: rom.console.toUpperCase() }));
+      if (rom.hasSave) badges.append(h("span", { class: "save-tag", text: "セーブあり" }));
+      meta.append(badges);
+      playArea.append(meta);
+      playArea.addEventListener("click", () => launchListener(rom));
+
+      const favBtn = h("button", {
+        class: rom.isFavorite ? "fav-btn active" : "fav-btn",
+        type: "button",
+        text: rom.isFavorite ? "★" : "☆",
+        attrs: { "aria-label": `${rom.title}をお気に入り切替` },
+      });
+      favBtn.addEventListener("click", () => favoriteListener(rom));
+
+      card.append(playArea, favBtn);
+      frag.append(card);
+    }
+
+    container.append(frag);
+    listSection.append(container);
+
+    if (filtered.length > visibleLimit) {
+      const moreBtn = h("button", {
+        class: "ghost",
+        type: "button",
+        text: `さらに表示 (残り ${filtered.length - visibleLimit} 本)`,
+      });
+      moreBtn.addEventListener("click", () => {
+        visibleLimit += PAGE_SIZE;
+        renderRomList();
+      });
+      listSection.append(moreBtn);
+    }
+  }
+
+  function renderAll(): void {
+    renderPacks();
+    renderProgress();
+    renderRecent();
+    renderControls();
+    renderRomList();
+  }
+
+  renderAll();
+
+  return {
+    setState(next) {
+      state = next;
+      renderAll();
+    },
+    setProgress(next) {
+      progress = next;
+      renderPacks();
+      renderProgress();
+    },
+    onInstallPack(listener) {
+      installListener = listener;
+    },
+    onCancelInstall(listener) {
+      cancelListener = listener;
+    },
+    onDeletePack(listener) {
+      deleteListener = listener;
+    },
+    onLaunchGame(listener) {
+      launchListener = listener;
+    },
+    onToggleFavorite(listener) {
+      favoriteListener = listener;
+    },
+  };
+}

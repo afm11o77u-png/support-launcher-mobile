@@ -8,6 +8,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.util.UUID
 
@@ -90,6 +92,41 @@ class GoogleDriveClient(
     private suspend fun downloadFile(fileId: String): String {
         val url = "$FILES_ENDPOINT/${URLEncoder.encode(fileId, "UTF-8")}?alt=media"
         return executeAuthorized(Request.Builder().url(url).get())
+    }
+
+    suspend fun downloadFileTo(
+        fileId: String,
+        destFile: File,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): Unit = withContext(Dispatchers.IO) {
+        val token = tokenProvider()
+        val url = "$FILES_ENDPOINT/${URLEncoder.encode(fileId, "UTF-8")}?alt=media"
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw DriveApiException("Google Drive ダウンロードに失敗しました (${resp.code})", resp.code)
+            }
+            val body = resp.body ?: throw DriveApiException("レスポンスが空です", resp.code)
+            val total = body.contentLength()
+            destFile.parentFile?.mkdirs()
+            val buffer = ByteArray(64 * 1024)
+            var downloaded = 0L
+            body.byteStream().use { input ->
+                FileOutputStream(destFile).use { out ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                        downloaded += read
+                        onProgress(downloaded, total)
+                    }
+                }
+            }
+        }
     }
 
     private suspend fun uploadJson(folderId: String, fileName: String, json: String, existingFileId: String?) {
