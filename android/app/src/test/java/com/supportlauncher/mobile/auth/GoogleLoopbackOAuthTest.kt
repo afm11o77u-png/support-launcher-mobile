@@ -125,6 +125,13 @@ class GoogleLoopbackOAuthTest {
         }
     }
 
+    @Test
+    fun oauthScopes_includeDriveFileAndReadonly() {
+        val scopes = GoogleLoopbackOAuth.OAUTH_SCOPES.split(" ")
+        assertTrue(scopes.contains("https://www.googleapis.com/auth/drive.file"))
+        assertTrue(scopes.contains("https://www.googleapis.com/auth/drive.readonly"))
+    }
+
     private fun sendRawHttpRequest(port: Int, rawRequest: String): String {
         Socket("127.0.0.1", port).use { socket ->
             socket.soTimeout = 3_000

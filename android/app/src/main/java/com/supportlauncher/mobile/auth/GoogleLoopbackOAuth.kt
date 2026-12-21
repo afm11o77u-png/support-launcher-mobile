@@ -48,7 +48,7 @@ class GoogleLoopbackOAuth(
             .appendQueryParameter("client_id", clientId)
             .appendQueryParameter("redirect_uri", redirectUri)
             .appendQueryParameter("response_type", "code")
-            .appendQueryParameter("scope", DRIVE_FILE_SCOPE)
+            .appendQueryParameter("scope", OAUTH_SCOPES)
             .appendQueryParameter("code_challenge", codeChallenge)
             .appendQueryParameter("code_challenge_method", "S256")
             .appendQueryParameter("state", expectedState)
@@ -173,6 +173,8 @@ class GoogleLoopbackOAuth(
 
     companion object {
         const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+        const val DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
+        const val OAUTH_SCOPES = "$DRIVE_FILE_SCOPE $DRIVE_READONLY_SCOPE"
         private const val CLIENT_READ_TIMEOUT_MS = 5_000
 
         internal fun waitForAuthCode(

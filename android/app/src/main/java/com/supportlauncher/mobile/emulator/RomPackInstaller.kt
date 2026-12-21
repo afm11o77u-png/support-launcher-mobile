@@ -1,5 +1,6 @@
 package com.supportlauncher.mobile.emulator
 
+import com.supportlauncher.mobile.drive.DriveApiException
 import com.supportlauncher.mobile.drive.GoogleDriveClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -44,6 +45,18 @@ class RomPackInstaller(
     }
 
     suspend fun fetchCatalog(): RomPackCatalog = withContext(Dispatchers.IO) {
+        if (driveClient != null && isSignedIn()) {
+            val tmpFile = File(EmulatorPaths.tempDir(filesDir), "latest.json.tmp")
+            val fetched = runCatching {
+                driveClient.downloadFileTo(RomPackManifest.LATEST_JSON_FILE_ID, tmpFile)
+                tmpFile.readText(Charsets.UTF_8)
+            }.getOrNull()
+            tmpFile.delete()
+            if (!fetched.isNullOrBlank() && fetched.trimStart().startsWith("{")) {
+                return@withContext RomPackManifest.parseLatestJson(fetched)
+            }
+        }
+
         val url = RomPackManifest.buildPublicDownloadUrl(RomPackManifest.LATEST_JSON_FILE_ID)
         val publicJson = runCatching {
             val req = Request.Builder().url(url).get().build()
@@ -61,18 +74,6 @@ class RomPackInstaller(
 
         if (!publicJson.isNullOrBlank()) {
             return@withContext RomPackManifest.parseLatestJson(publicJson)
-        }
-
-        if (driveClient != null && isSignedIn()) {
-            val tmpFile = File(EmulatorPaths.tempDir(filesDir), "latest.json.tmp")
-            val fetched = runCatching {
-                driveClient.downloadFileTo(RomPackManifest.LATEST_JSON_FILE_ID, tmpFile)
-                tmpFile.readText(Charsets.UTF_8)
-            }.getOrNull()
-            tmpFile.delete()
-            if (!fetched.isNullOrBlank() && fetched.trimStart().startsWith("{")) {
-                return@withContext RomPackManifest.parseLatestJson(fetched)
-            }
         }
 
         RomPackManifest.FALLBACK_CATALOG
@@ -262,21 +263,29 @@ class RomPackInstaller(
         destFile: File,
         onProgress: (Long, Long) -> Unit,
     ) {
-        val publicError = try {
-            downloadPublic(entry, destFile, onProgress)
-            return
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            destFile.delete()
-            e
+        if (driveClient != null && isSignedIn()) {
+            val driveError = try {
+                driveClient.downloadFileTo(entry.fileId, destFile, onProgress)
+                return
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                destFile.delete()
+                e
+            }
+
+            try {
+                downloadPublic(entry, destFile, onProgress)
+                return
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                destFile.delete()
+                throw mapDriveDownloadError(driveError)
+            }
         }
 
-        if (driveClient != null && isSignedIn()) {
-            driveClient.downloadFileTo(entry.fileId, destFile, onProgress)
-            return
-        }
-        throw publicError
+        downloadPublic(entry, destFile, onProgress)
     }
 
     private fun downloadPublic(
@@ -315,6 +324,16 @@ class RomPackInstaller(
     }
 
     companion object {
+        fun mapDriveDownloadError(error: Throwable): Throwable {
+            if (error is DriveApiException && (error.status == 403 || error.status == 404)) {
+                return IllegalStateException(
+                    "Google Drive の読み取り権限が不足しています。設定から一度サインアウトして再ログインしてください (HTTP ${error.status})",
+                    error,
+                )
+            }
+            return error
+        }
+
         fun computeSha256(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(64 * 1024)
