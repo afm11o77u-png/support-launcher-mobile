@@ -15,13 +15,30 @@ class LandscapeModeEvaluatorTest {
         )
         assertFalse(state.isImmersiveSystemBars)
         assertFalse(state.hideChromeBars)
+        assertFalse(state.hideBottomNav)
         assertFalse(state.applyWebVideoFit)
         assertFalse(state.showOverlayControls)
         assertFalse(state.showMenuButton)
     }
 
     @Test
-    fun landscapeYoutubeEntersImmersiveModeWithVideoFitAndControls() {
+    fun portraitNonYoutubeTabShowsBottomNav() {
+        val state = LandscapeModeEvaluator.evaluate(
+            isLandscape = false,
+            isYoutubeTab = false,
+            isCustomViewFullscreen = false,
+            isMenuTemporarilyShown = false,
+        )
+        assertFalse(state.isImmersiveSystemBars)
+        assertFalse(state.hideChromeBars)
+        assertFalse(state.hideBottomNav)
+        assertFalse(state.applyWebVideoFit)
+        assertFalse(state.showOverlayControls)
+        assertFalse(state.showMenuButton)
+    }
+
+    @Test
+    fun landscapeYoutubeEntersImmersiveModeWithVideoFitAndNoMenuButton() {
         val state = LandscapeModeEvaluator.evaluate(
             isLandscape = true,
             isYoutubeTab = true,
@@ -30,13 +47,14 @@ class LandscapeModeEvaluatorTest {
         )
         assertTrue(state.isImmersiveSystemBars)
         assertTrue(state.hideChromeBars)
+        assertTrue(state.hideBottomNav)
         assertTrue(state.applyWebVideoFit)
         assertTrue(state.showOverlayControls)
-        assertTrue(state.showMenuButton)
+        assertFalse(state.showMenuButton)
     }
 
     @Test
-    fun landscapeYoutubeWithMenuShownRestoresChromeAndDisablesWebFit() {
+    fun landscapeYoutubeWithMenuShownFlagStillHidesBottomNavAndMenuButton() {
         val state = LandscapeModeEvaluator.evaluate(
             isLandscape = true,
             isYoutubeTab = true,
@@ -45,13 +63,14 @@ class LandscapeModeEvaluatorTest {
         )
         assertTrue(state.isImmersiveSystemBars)
         assertFalse(state.hideChromeBars)
+        assertTrue(state.hideBottomNav)
         assertFalse(state.applyWebVideoFit)
         assertTrue(state.showOverlayControls)
-        assertTrue(state.showMenuButton)
+        assertFalse(state.showMenuButton)
     }
 
     @Test
-    fun landscapeNonYoutubeTabExitsImmersiveMode() {
+    fun landscapeNonYoutubeTabHidesBottomNavAndExitsImmersiveMode() {
         val state = LandscapeModeEvaluator.evaluate(
             isLandscape = true,
             isYoutubeTab = false,
@@ -60,13 +79,14 @@ class LandscapeModeEvaluatorTest {
         )
         assertFalse(state.isImmersiveSystemBars)
         assertFalse(state.hideChromeBars)
+        assertTrue(state.hideBottomNav)
         assertFalse(state.applyWebVideoFit)
         assertFalse(state.showOverlayControls)
         assertFalse(state.showMenuButton)
     }
 
     @Test
-    fun customViewFullscreenHidesSystemBarsAndShowsLockOnly() {
+    fun customViewFullscreenHidesSystemBarsAndBottomNavAndShowsLockOnly() {
         val state = LandscapeModeEvaluator.evaluate(
             isLandscape = true,
             isYoutubeTab = true,
@@ -75,6 +95,7 @@ class LandscapeModeEvaluatorTest {
         )
         assertTrue(state.isImmersiveSystemBars)
         assertTrue(state.hideChromeBars)
+        assertTrue(state.hideBottomNav)
         assertFalse(state.applyWebVideoFit)
         assertTrue(state.showOverlayControls)
         assertFalse(state.showMenuButton)
@@ -90,6 +111,7 @@ class LandscapeModeEvaluatorTest {
         )
         assertFalse(state.isImmersiveSystemBars)
         assertFalse(state.hideChromeBars)
+        assertFalse(state.hideBottomNav)
         assertFalse(state.applyWebVideoFit)
         assertFalse(state.showOverlayControls)
         assertFalse(state.showMenuButton)
@@ -166,6 +188,7 @@ class LandscapeModeEvaluatorTest {
         )
         assertTrue(state.isImmersiveSystemBars)
         assertTrue(state.hideChromeBars)
+        assertTrue(state.hideBottomNav)
         assertTrue(state.applyWebVideoFit)
         assertFalse(state.showOverlayControls)
         assertFalse(state.showMenuButton)
@@ -182,13 +205,14 @@ class LandscapeModeEvaluatorTest {
         )
         assertTrue(state.isImmersiveSystemBars)
         assertTrue(state.hideChromeBars)
+        assertTrue(state.hideBottomNav)
         assertFalse(state.applyWebVideoFit)
         assertFalse(state.showOverlayControls)
         assertFalse(state.showMenuButton)
     }
 
     @Test
-    fun miniPlayerKeepsChromeVisibleAndAppliesWebVideoFitInPortraitAndLandscape() {
+    fun miniPlayerShowsBottomNavInPortraitAndHidesInLandscape() {
         val portrait = LandscapeModeEvaluator.evaluate(
             isLandscape = false,
             isYoutubeTab = true,
@@ -198,6 +222,7 @@ class LandscapeModeEvaluatorTest {
         )
         assertFalse(portrait.isImmersiveSystemBars)
         assertFalse(portrait.hideChromeBars)
+        assertFalse(portrait.hideBottomNav)
         assertTrue(portrait.applyWebVideoFit)
         assertFalse(portrait.showOverlayControls)
         assertFalse(portrait.showMenuButton)
@@ -211,6 +236,7 @@ class LandscapeModeEvaluatorTest {
         )
         assertFalse(landscape.isImmersiveSystemBars)
         assertFalse(landscape.hideChromeBars)
+        assertTrue(landscape.hideBottomNav)
         assertTrue(landscape.applyWebVideoFit)
         assertFalse(landscape.showOverlayControls)
         assertFalse(landscape.showMenuButton)

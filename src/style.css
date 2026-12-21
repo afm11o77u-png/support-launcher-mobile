@@ -236,6 +236,10 @@ table.grid input { border: 0; border-radius: 0; min-width: 88px; background: tra
 .help ol { margin: 6px 0 0; padding-left: 18px; }
 body.android-embed { padding-bottom: 16px; }
 body.android-embed main { padding-top: 8px; }
+@media (orientation: landscape) {
+  body.android-embed { padding-bottom: 0; }
+  body.android-embed main { padding-bottom: 12px; }
+}
 
 /* Games (FC/SFC) Tab */
 .game-packs { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }

@@ -844,9 +844,8 @@ class MainActivity : AppCompatActivity() {
         }
         ViewCompat.requestApplyInsets(binding.mainLayout)
 
-        val chromeVisibility = if (state.hideChromeBars) View.GONE else View.VISIBLE
-        binding.youtubeToolbar.visibility = chromeVisibility
-        binding.bottomNav.visibility = chromeVisibility
+        binding.youtubeToolbar.visibility = if (state.hideChromeBars) View.GONE else View.VISIBLE
+        binding.bottomNav.visibility = if (state.hideBottomNav) View.GONE else View.VISIBLE
 
         if (lastAppliedWebVideoFit != state.applyWebVideoFit) {
             lastAppliedWebVideoFit = state.applyWebVideoFit

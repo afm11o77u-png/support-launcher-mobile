@@ -3,6 +3,7 @@ package com.supportlauncher.mobile.youtube
 data class LandscapeUiState(
     val isImmersiveSystemBars: Boolean,
     val hideChromeBars: Boolean,
+    val hideBottomNav: Boolean,
     val applyWebVideoFit: Boolean,
     val showOverlayControls: Boolean,
     val showMenuButton: Boolean,
@@ -21,6 +22,7 @@ object LandscapeModeEvaluator {
             return LandscapeUiState(
                 isImmersiveSystemBars = true,
                 hideChromeBars = true,
+                hideBottomNav = true,
                 applyWebVideoFit = !isCustomViewFullscreen,
                 showOverlayControls = false,
                 showMenuButton = false,
@@ -30,6 +32,7 @@ object LandscapeModeEvaluator {
             return LandscapeUiState(
                 isImmersiveSystemBars = false,
                 hideChromeBars = false,
+                hideBottomNav = isLandscape,
                 applyWebVideoFit = !isCustomViewFullscreen,
                 showOverlayControls = false,
                 showMenuButton = false,
@@ -39,6 +42,7 @@ object LandscapeModeEvaluator {
             return LandscapeUiState(
                 isImmersiveSystemBars = false,
                 hideChromeBars = false,
+                hideBottomNav = false,
                 applyWebVideoFit = false,
                 showOverlayControls = false,
                 showMenuButton = false,
@@ -50,14 +54,14 @@ object LandscapeModeEvaluator {
         val hideChromeBars = isCustomViewFullscreen || (inLandscapeYoutube && !isMenuTemporarilyShown)
         val applyWebVideoFit = !isCustomViewFullscreen && inLandscapeYoutube && !isMenuTemporarilyShown
         val showOverlayControls = isCustomViewFullscreen || inLandscapeYoutube
-        val showMenuButton = !isCustomViewFullscreen && inLandscapeYoutube
 
         return LandscapeUiState(
             isImmersiveSystemBars = isImmersiveSystemBars,
             hideChromeBars = hideChromeBars,
+            hideBottomNav = true,
             applyWebVideoFit = applyWebVideoFit,
             showOverlayControls = showOverlayControls,
-            showMenuButton = showMenuButton,
+            showMenuButton = false,
         )
     }
 
