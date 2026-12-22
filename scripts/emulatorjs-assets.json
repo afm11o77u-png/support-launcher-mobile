@@ -1,0 +1,21 @@
+{
+  "cdnBaseUrl": "https://cdn.emulatorjs.org/stable/data/",
+  "files": [
+    "loader.js",
+    "emulator.min.js",
+    "emulator.min.css",
+    "version.json",
+    "localization/ja-JA.json",
+    "localization/en-US.json",
+    "compression/extract7z.js",
+    "compression/extractzip.js",
+    "compression/libunrar.js",
+    "compression/libunrar.wasm",
+    "cores/fceumm-wasm.data",
+    "cores/fceumm-legacy-wasm.data",
+    "cores/snes9x-wasm.data",
+    "cores/snes9x-legacy-wasm.data",
+    "cores/reports/fceumm.json",
+    "cores/reports/snes9x.json"
+  ]
+}

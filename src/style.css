@@ -422,6 +422,29 @@ body.android-embed .game-controls-sticky {
 .game-card .fav-btn { position: absolute; top: 4px; right: 4px; background: rgba(14, 20, 18, 0.75); border-radius: 999px; }
 .fav-btn.active { color: var(--warn); }
 
+/* Web offline readiness bar */
+.offline-ready-bar {
+  background: var(--elev);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.offline-ready-bar.error {
+  border-color: #8a3f37;
+}
+.offline-ready-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
 /* Web manual ROM import bar */
 .game-manual-bar {
   background: var(--elev);

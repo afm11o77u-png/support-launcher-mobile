@@ -45,6 +45,9 @@ let loading: Promise<void> | null = null;
 
 function loadScript(): Promise<void> {
   if (window.google?.accounts?.oauth2) return Promise.resolve();
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return Promise.reject(new Error("オフラインのため Google にサインインできません。"));
+  }
   if (!loading) {
     loading = new Promise((resolve, reject) => {
       const existing = document.querySelector<HTMLScriptElement>(`script[src="${SCRIPT}"]`);
@@ -52,7 +55,11 @@ function loadScript(): Promise<void> {
       script.src = SCRIPT;
       script.async = true;
       script.onload = () => resolve();
-      script.onerror = () => reject(new Error("Google サインインのスクリプトを読み込めませんでした。"));
+      script.onerror = () => {
+        loading = null;
+        script.remove();
+        reject(new Error("Google サインインのスクリプトを読み込めませんでした。"));
+      };
       if (!existing) document.head.appendChild(script);
     });
   }

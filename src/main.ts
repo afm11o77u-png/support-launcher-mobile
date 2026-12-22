@@ -16,6 +16,7 @@ import { formatPosition } from "./domain/playback";
 import { planNotesSync, planPlaybackSync, planShortcutsSync } from "./domain/syncPlan";
 import { compareUtc, nowIso } from "./domain/time";
 import { DriveApiError, DriveSession } from "./drive/client";
+import { checkEmulatorOfflineStatus, prepareEmulatorOfflineCache } from "./emulator/offlineCache";
 import { WebRomPackInstaller } from "./emulator/packInstaller";
 import { WebEmulatorOverlay } from "./emulator/webEmulatorOverlay";
 import { WebGamesLibraryDb } from "./emulator/webLibraryDb";
@@ -46,7 +47,13 @@ import { mountYouTube } from "./ui/youtube";
 import { h } from "./ui/dom";
 
 const isAndroid = hasAndroidBridge();
-if (!isAndroid) registerSW({ immediate: true });
+if (!isAndroid) {
+  try {
+    registerSW({ immediate: true });
+  } catch {
+    /* オフラインや SW 非対応環境でも起動をブロックしない */
+  }
+}
 
 const app = document.querySelector<HTMLElement>("#app");
 if (!app) throw new Error("アプリの描画先がありません");
@@ -107,15 +114,114 @@ tabButtons.youtube.addEventListener("click", () => showTab("youtube"));
 tabButtons.notes.addEventListener("click", () => showTab("notes"));
 tabButtons.guides.addEventListener("click", () => {
   showTab("guides");
-  if (!isAndroid && readToken()) {
+  if (!isAndroid && readToken() && navigator.onLine !== false) {
     void refreshGuideIndex();
   }
 });
-tabButtons.games.addEventListener("click", () => showTab("games"));
+tabButtons.games.addEventListener("click", () => {
+  showTab("games");
+  if (!isAndroid) {
+    void refreshOfflineStatus();
+  }
+});
 
 const webGamesDb = isAndroid ? null : new WebGamesLibraryDb();
 const webPackInstaller = webGamesDb ? new WebRomPackInstaller(webGamesDb) : null;
 const webEmulator = webGamesDb ? new WebEmulatorOverlay(webGamesDb) : null;
+let offlinePreparing = false;
+
+async function refreshOfflineStatus(): Promise<void> {
+  if (isAndroid || offlinePreparing) return;
+  try {
+    const info = await checkEmulatorOfflineStatus();
+    games.setOfflineStatus({
+      supported: info.supported,
+      ready: info.ready,
+      preparing: false,
+      cachedCount: info.cachedCount,
+      totalCount: info.totalCount,
+      message: !info.supported
+        ? "このブラウザではオフラインキャッシュが利用できません。"
+        : info.ready
+          ? "エミュレーター本体と FC / SFC コアを端末に保存済みです。Wi-Fi なしでも起動・セーブできます。"
+          : "初回にオンラインで「オフライン準備」を押すと、Wi-Fi なしでも FC / SFC を起動・セーブできます。",
+    });
+  } catch (error) {
+    games.setOfflineStatus({
+      supported: true,
+      ready: false,
+      preparing: false,
+      cachedCount: 0,
+      totalCount: 0,
+      message: "オフライン状態の確認に失敗しました。",
+      error: errorText(error),
+    });
+  }
+}
+
+async function runPrepareOffline(): Promise<void> {
+  if (isAndroid || offlinePreparing) return;
+  if (navigator.onLine === false) {
+    games.setOfflineStatus({
+      supported: true,
+      ready: false,
+      preparing: false,
+      cachedCount: 0,
+      totalCount: 0,
+      message: "オフラインのため準備できません。",
+      error: "現在オフラインです。Wi-Fi 等に接続してから「オフライン準備」を押してください。",
+    });
+    return;
+  }
+  offlinePreparing = true;
+  games.setOfflineStatus({
+    supported: true,
+    ready: false,
+    preparing: true,
+    cachedCount: 0,
+    totalCount: 0,
+    message: "エミュレーター本体と FC / SFC コアを保存しています…",
+  });
+  try {
+    const result = await prepareEmulatorOfflineCache((done, total, file) => {
+      games.setOfflineStatus({
+        supported: true,
+        ready: false,
+        preparing: true,
+        cachedCount: done,
+        totalCount: total,
+        message: `オフライン用ファイルを保存中… (${done} / ${total}: ${file})`,
+      });
+    });
+    offlinePreparing = false;
+    games.setOfflineStatus({
+      supported: result.supported,
+      ready: result.ready,
+      preparing: false,
+      cachedCount: result.cachedCount,
+      totalCount: result.totalCount,
+      message: result.ready
+        ? "オフライン準備が完了しました。Wi-Fi なしでも FC / SFC を起動・セーブできます。"
+        : `一部のファイル (${result.missing.length} 件) を保存できませんでした。もう一度お試しください。`,
+    });
+    if (result.ready) {
+      setStatus("オフライン準備が完了しました。");
+    }
+  } catch (error) {
+    offlinePreparing = false;
+    const msg = errorText(error);
+    games.setOfflineStatus({
+      supported: true,
+      ready: false,
+      preparing: false,
+      cachedCount: 0,
+      totalCount: 0,
+      message: "オフライン準備に失敗しました。",
+      error: msg,
+    });
+    setStatus(msg, true);
+  }
+}
 
 async function refreshWebGamesState(): Promise<void> {
   if (!webGamesDb) return;
@@ -204,6 +310,9 @@ if (isAndroid) {
         await refreshWebGamesState();
       }
     })();
+  });
+  games.onPrepareOffline(() => {
+    void runPrepareOffline();
   });
   games.onLaunchGame((rom) => {
     if (!webEmulator) return;
@@ -309,6 +418,9 @@ async function tokenString(): Promise<string> {
 }
 
 async function withDrive<T>(fn: (drive: DriveSession) => Promise<T>): Promise<T> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    throw new Error("オフラインのため Google ドライブに接続できません。");
+  }
   const settings = loadSettings();
   const run = (token: string) => fn(new DriveSession(token, normalizeFolderName(settings.folderName)));
   try {
@@ -352,6 +464,10 @@ async function pushPlayback(force: boolean): Promise<void> {
 
 async function syncAll(): Promise<void> {
   if (busy) return;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    setStatus("オフラインのため同期できません。端末内のメモ・ゲームはそのまま利用できます。", false);
+    return;
+  }
   if (!loadSettings().clientId.trim()) {
     openSettings();
     setStatus("先にウェブ用クライアント ID を保存してください。", true);
@@ -518,7 +634,17 @@ if (isAndroid) {
   installAndroidBridge({ notes, guides, games, showTab, saveNotes });
 } else {
   void refreshWebGamesState();
-  if (readToken()) {
+  void refreshOfflineStatus();
+  window.addEventListener("offline", () => {
+    setStatus("オフラインになりました。保存済みのメモ・ゲームはそのまま利用できます。", false);
+  });
+  window.addEventListener("online", () => {
+    setStatus("オンラインに復帰しました。必要に応じて「同期」を押してください。", false);
+    void refreshOfflineStatus();
+  });
+  if (navigator.onLine === false) {
+    setStatus("オフラインで起動しました。保存済みのメモ・ゲームを利用できます。", false);
+  } else if (readToken()) {
     void syncAll();
   }
 }

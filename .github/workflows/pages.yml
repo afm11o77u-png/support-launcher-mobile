@@ -27,6 +27,8 @@ jobs:
           cache: npm
       - name: Install
         run: npm ci
+      - name: Fetch EmulatorJS assets
+        run: npm run fetch:emulatorjs
       - name: Test
         run: npm test
       - name: Build

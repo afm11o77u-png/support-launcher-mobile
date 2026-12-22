@@ -7,17 +7,20 @@ import {
   type GamesState,
   type RomEntry,
 } from "../domain/games";
+import type { OfflineCacheUiState } from "../emulator/offlineCache";
 import { clear, h } from "./dom";
 
 export interface GamesHandle {
   setState(state: GamesState): void;
   setProgress(progress: EmulatorProgress): void;
+  setOfflineStatus(status: OfflineCacheUiState): void;
   onInstallPack(listener: (consoleId: GameConsole) => void): void;
   onCancelInstall(listener: () => void): void;
   onDeletePack(listener: (consoleId: GameConsole) => void): void;
   onLaunchGame(listener: (rom: RomEntry) => void): void;
   onToggleFavorite(listener: (rom: RomEntry) => void): void;
   onImportFiles(listener: (files: File[]) => void): void;
+  onPrepareOffline(listener: () => void): void;
 }
 
 const PAGE_SIZE = 120;
@@ -37,6 +40,63 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
   let launchListener: (rom: RomEntry) => void = () => undefined;
   let favoriteListener: (rom: RomEntry) => void = () => undefined;
   let importFilesListener: (files: File[]) => void = () => undefined;
+  let prepareOfflineListener: () => void = () => undefined;
+
+  let offlineStatus: OfflineCacheUiState = {
+    supported: true,
+    ready: false,
+    preparing: false,
+    cachedCount: 0,
+    totalCount: 0,
+    message: "オフライン状態を確認中…",
+  };
+
+  const offlineSection = h("div", { class: "offline-ready-bar", hidden: isAndroid });
+  const offlineBadge = h("span", { class: "pack-badge", text: "オフライン起動：確認中" });
+  const offlineDetail = h("span", { class: "muted", text: offlineStatus.message });
+  const offlineBtn = h("button", {
+    class: "primary",
+    type: "button",
+    text: "オフライン準備",
+  }) as HTMLButtonElement;
+  offlineBtn.addEventListener("click", () => prepareOfflineListener());
+  if (!isAndroid) {
+    const offlineInfo = h("div", { class: "offline-ready-info" });
+    const offlineHead = h("div", { class: "pack-head" });
+    offlineHead.append(h("strong", { text: "オフライン動作（FC / SFC）" }), offlineBadge);
+    offlineInfo.append(offlineHead, offlineDetail);
+    offlineSection.append(offlineInfo, offlineBtn);
+  }
+
+  function renderOfflineStatus(): void {
+    if (isAndroid) return;
+    offlineSection.classList.toggle("error", Boolean(offlineStatus.error));
+    if (offlineStatus.preparing) {
+      offlineBadge.className = "pack-badge";
+      offlineBadge.textContent = "オフライン準備中…";
+      offlineBtn.disabled = true;
+      offlineBtn.textContent = "準備中…";
+    } else if (!offlineStatus.supported) {
+      offlineBadge.className = "pack-badge";
+      offlineBadge.textContent = "オフライン起動：非対応";
+      offlineBtn.disabled = true;
+      offlineBtn.textContent = "オフライン準備";
+    } else if (offlineStatus.ready) {
+      offlineBadge.className = "pack-badge ok";
+      offlineBadge.textContent = "オフライン起動：準備完了";
+      offlineBtn.disabled = false;
+      offlineBtn.textContent = "オフライン準備";
+    } else {
+      offlineBadge.className = "pack-badge";
+      offlineBadge.textContent =
+        offlineStatus.totalCount > 0
+          ? `オフライン起動：未準備 (${offlineStatus.cachedCount}/${offlineStatus.totalCount})`
+          : "オフライン起動：未準備";
+      offlineBtn.disabled = false;
+      offlineBtn.textContent = "オフライン準備";
+    }
+    offlineDetail.textContent = offlineStatus.error || offlineStatus.message;
+  }
 
   const manualSection = h("div", { class: "game-manual-bar", hidden: isAndroid });
   const manualFileInput = h("input", {
@@ -136,7 +196,7 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
   if (isAndroid) {
     root.append(packSection, progressBox, recentSection, controlsSection, listSection);
   } else {
-    root.append(manualSection, packSection, progressBox, recentSection, controlsSection, listSection);
+    root.append(offlineSection, manualSection, packSection, progressBox, recentSection, controlsSection, listSection);
   }
 
   function renderPacks(): void {
@@ -408,6 +468,7 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
   }
 
   function renderAll(): void {
+    renderOfflineStatus();
     renderPacks();
     renderProgress();
     renderRecent();
@@ -427,6 +488,10 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
       renderPacks();
       renderProgress();
     },
+    setOfflineStatus(next) {
+      offlineStatus = next;
+      renderOfflineStatus();
+    },
     onInstallPack(listener) {
       installListener = listener;
     },
@@ -444,6 +509,9 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
     },
     onImportFiles(listener) {
       importFilesListener = listener;
+    },
+    onPrepareOffline(listener) {
+      prepareOfflineListener = listener;
     },
   };
 }

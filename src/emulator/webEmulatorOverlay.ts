@@ -1,5 +1,6 @@
 import type { RomEntry } from "../domain/games";
 import { h } from "../ui/dom";
+import { resolveEmulatorDataPath } from "./offlineCache";
 import type { WebGamesLibraryDb } from "./webLibraryDb";
 
 interface EmulatorGameManager {
@@ -37,8 +38,6 @@ interface EmulatorIframeWindow extends Window {
   EJS_emulator?: EmulatorInstance;
 }
 
-const EJS_DATA_PATH = "https://cdn.emulatorjs.org/stable/data/";
-
 function unlockWebAudioOnGesture(): void {
   try {
     const AudioCtx =
@@ -69,11 +68,13 @@ function buildEmulatorSrcDoc(opts: {
   core: "nes" | "snes";
   gameUrl: string;
   gameName: string;
+  dataPath: string;
 }): string {
   const safeCore = JSON.stringify(opts.core);
   const safeGameUrl = JSON.stringify(opts.gameUrl);
   const safeGameName = JSON.stringify(opts.gameName);
-  const safeDataPath = JSON.stringify(EJS_DATA_PATH);
+  const safeDataPath = JSON.stringify(opts.dataPath);
+  const loaderUrl = `${opts.dataPath}loader.js`;
 
   return `<!doctype html>
 <html lang="ja">
@@ -138,7 +139,7 @@ function buildEmulatorSrcDoc(opts: {
     } catch (e) {}
   };
 </script>
-<script src="${EJS_DATA_PATH}loader.js"></script>
+<script src="${loaderUrl}" onerror="try{window.parent.postMessage({type:'slm-emu-error',message:'エミュレーターを読み込めませんでした。オンライン時にゲームタブの「オフライン準備」を実行してください。'},'*');}catch(e){}"></script>
 </body>
 </html>`;
 }
@@ -263,7 +264,11 @@ export class WebEmulatorOverlay {
 
     const onMessage = (event: MessageEvent) => {
       if (event.source !== iframe.contentWindow) return;
-      const data = event.data as { type?: string } | null;
+      const data = event.data as { type?: string; message?: string } | null;
+      if (data?.type === "slm-emu-error") {
+        showToast(data.message || "エミュレーターを読み込めませんでした");
+        return;
+      }
       if (data?.type === "slm-emu-ready") {
         quickSaveBtn.disabled = false;
         quickLoadBtn.disabled = false;
@@ -407,6 +412,7 @@ export class WebEmulatorOverlay {
       core,
       gameUrl: romBlobUrl,
       gameName: rom.title,
+      dataPath: resolveEmulatorDataPath(),
     });
   }
 }
