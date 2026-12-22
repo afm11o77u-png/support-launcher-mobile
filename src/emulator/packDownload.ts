@@ -1,6 +1,13 @@
 import { Sha256Hasher, sha256BlobHexLower } from "../domain/sha256";
 import type { DriveSession } from "../drive/client";
-import { OpfsChunkWriter } from "./opfsChunkWriter";
+import {
+  OPFS_CLOSE_TIMEOUT_MS,
+  OPFS_PREP_TIMEOUT_MS,
+  allowMemoryPackFallback,
+  errorMessage,
+  withTimeout,
+} from "./asyncTimeout";
+import { openOpfsPackWriter, probeOpfsPackWriter, type PackFileWriter } from "./opfsChunkWriter";
 import {
   cleanupOpfsPackSession,
   getOpfsSessionFile,
@@ -19,8 +26,26 @@ export interface DownloadedPackFile {
   storedInOpfs: boolean;
 }
 
+export interface PackDownloadOptions {
+  drive: DriveSession;
+  fileId: string;
+  expectedSha256: string;
+  expectedSize: number;
+  sessionId: string | null;
+  fileName: string;
+  signal?: AbortSignal;
+  onProgress?: (progress: PackDownloadProgress) => void;
+  onStatus?: (message: string) => void;
+}
+
 function hashesMatch(actual: string, expected: string): boolean {
   return actual.trim().toLowerCase() === expected.trim().toLowerCase();
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) {
+    throw new DOMException("キャンセルしました。", "AbortError");
+  }
 }
 
 async function downloadToOpfs(
@@ -31,22 +56,48 @@ async function downloadToOpfs(
   expectedSize: number,
   signal: AbortSignal | undefined,
   onProgress: ((progress: PackDownloadProgress) => void) | undefined,
+  onStatus: ((message: string) => void) | undefined,
 ): Promise<DownloadedPackFile> {
-  const writer = await OpfsChunkWriter.open(sessionId, fileName);
+  onStatus?.("保存の準備中…");
+  const writer: PackFileWriter = await openOpfsPackWriter(sessionId, fileName);
   const hasher = new Sha256Hasher();
+  let lastLoaded = 0;
+  let lastTotal = expectedSize;
+  const formatMb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   try {
     const size = await drive.downloadFileChunksById(fileId, {
       signal,
       expectedSize,
       onChunk: async (chunk) => {
         hasher.update(chunk);
-        await writer.write(chunk);
+        let settled = false;
+        const slowTimer = setTimeout(() => {
+          if (!settled) {
+            const totalText = lastTotal > 0 ? ` / ${formatMb(lastTotal)}` : "";
+            onStatus?.(`OPFS へ保存中… (${formatMb(lastLoaded)}${totalText})`);
+          }
+        }, 2000);
+        try {
+          await writer.write(chunk);
+        } finally {
+          settled = true;
+          clearTimeout(slowTimer);
+        }
       },
-      onProgress: (loaded, total) => onProgress?.({ loaded, total }),
+      onProgress: (loaded, total) => {
+        lastLoaded = loaded;
+        lastTotal = total;
+        onProgress?.({ loaded, total });
+      },
     });
+    onStatus?.("ダウンロードしたファイルを確定しています…");
     await writer.close();
     const sha256 = hasher.digestHexLower();
-    const file = await getOpfsSessionFile(sessionId, fileName);
+    const file = await withTimeout(
+      getOpfsSessionFile(sessionId, fileName),
+      OPFS_PREP_TIMEOUT_MS,
+      "保存したパックファイルの読み出しがタイムアウトしました。",
+    );
     return {
       blob: file,
       sha256,
@@ -76,41 +127,50 @@ async function downloadToMemory(
   return { blob, sha256, size: blob.size, storedInOpfs: false };
 }
 
-export async function downloadAndVerifyPackFile(opts: {
-  drive: DriveSession;
-  fileId: string;
-  expectedSha256: string;
-  expectedSize: number;
-  sessionId: string | null;
-  fileName: string;
-  signal?: AbortSignal;
-  onProgress?: (progress: PackDownloadProgress) => void;
-}): Promise<DownloadedPackFile> {
+async function tryPrepareOpfsWriter(sessionId: string, fileName: string, onStatus?: (message: string) => void): Promise<void> {
+  onStatus?.("保存の準備中…");
+  await withTimeout(
+    probeOpfsPackWriter(sessionId, `${fileName}.probe`),
+    OPFS_PREP_TIMEOUT_MS * 3,
+    "OPFS への保存準備がタイムアウトしました。",
+  );
+}
+
+export async function downloadAndVerifyPackFile(opts: PackDownloadOptions): Promise<DownloadedPackFile> {
+  throwIfAborted(opts.signal);
+  const memoryOk = allowMemoryPackFallback(opts.expectedSize);
   const tryOpfs = Boolean(opts.sessionId) && isOpfsAvailable();
-  let downloaded: DownloadedPackFile;
+  let downloaded: DownloadedPackFile | null = null;
+  let opfsError: unknown = null;
+
   if (tryOpfs && opts.sessionId) {
     try {
-      await OpfsChunkWriter.open(opts.sessionId, `${opts.fileName}.probe`).then((writer) => writer.abort());
-    } catch {
-      downloaded = await downloadToMemory(
+      await tryPrepareOpfsWriter(opts.sessionId, opts.fileName, opts.onStatus);
+      downloaded = await downloadToOpfs(
         opts.drive,
         opts.fileId,
+        opts.sessionId,
+        opts.fileName,
         opts.expectedSize,
         opts.signal,
         opts.onProgress,
+        opts.onStatus,
       );
-      return finishDownload(downloaded, opts);
+    } catch (error) {
+      opfsError = error;
+      if (opts.signal?.aborted) throw error;
+      if (!memoryOk) {
+        throw new Error(
+          `大容量パックを保存領域へ書き込めませんでした。${errorMessage(error, "OPFS への保存に失敗しました。")}`,
+        );
+      }
     }
-    downloaded = await downloadToOpfs(
-      opts.drive,
-      opts.fileId,
-      opts.sessionId,
-      opts.fileName,
-      opts.expectedSize,
-      opts.signal,
-      opts.onProgress,
-    );
-  } else {
+  } else if (!memoryOk) {
+    throw new Error("このブラウザでは大容量パックを保存領域（OPFS）へ書き込めないため、導入を中止しました。");
+  }
+
+  if (!downloaded) {
+    opts.onStatus?.("メモリへ読み込み中…");
     downloaded = await downloadToMemory(
       opts.drive,
       opts.fileId,
@@ -118,6 +178,9 @@ export async function downloadAndVerifyPackFile(opts: {
       opts.signal,
       opts.onProgress,
     );
+    if (opfsError) {
+      opts.onStatus?.(`OPFS 保存に失敗したため、小さいパックをメモリへ読み込みました（${errorMessage(opfsError, "OPFS エラー")}）。`);
+    }
   }
 
   return finishDownload(downloaded, opts);
@@ -139,5 +202,13 @@ function finishDownload(
 }
 
 export async function discardPackSession(sessionId: string | null): Promise<void> {
-  await cleanupOpfsPackSession(sessionId);
+  try {
+    await withTimeout(
+      cleanupOpfsPackSession(sessionId),
+      OPFS_CLOSE_TIMEOUT_MS,
+      "作業用ファイルの削除がタイムアウトしました。",
+    );
+  } catch {
+    await cleanupOpfsPackSession(sessionId);
+  }
 }

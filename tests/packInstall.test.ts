@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Sha256Hasher, sha256Bytes, sha256Hex } from "../src/domain/sha256";
+import { allowMemoryPackFallback, withTimeout } from "../src/emulator/asyncTimeout";
 import { buildSevenZipStoreLayout, parseSevenZipSltList } from "../src/emulator/sevenZipList";
 
 describe("streaming sha256", () => {
@@ -53,5 +54,21 @@ Attributes = D drwxrwxrwx
       offset: 11,
       size: 6,
     });
+  });
+});
+
+describe("pack download safeguards", () => {
+  it("allows memory fallback only for small packs", () => {
+    expect(allowMemoryPackFallback(8 * 1024 * 1024)).toBe(true);
+    expect(allowMemoryPackFallback(64 * 1024 * 1024)).toBe(true);
+    expect(allowMemoryPackFallback(64 * 1024 * 1024 + 1)).toBe(false);
+    expect(allowMemoryPackFallback(1153433600)).toBe(false);
+    expect(allowMemoryPackFallback(0)).toBe(false);
+  });
+
+  it("rejects hung operations after the timeout", async () => {
+    await expect(withTimeout(new Promise(() => undefined), 20, "準備がタイムアウトしました。")).rejects.toThrow(
+      "準備がタイムアウトしました。",
+    );
   });
 });

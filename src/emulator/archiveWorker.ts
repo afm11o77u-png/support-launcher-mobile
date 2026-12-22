@@ -7,6 +7,7 @@ import {
   isBoxartFileName,
   type GameConsole,
 } from "../domain/games";
+import { WORKER_BATCH_ACK_TIMEOUT_MS } from "./asyncTimeout";
 import { OPFS_PACK_TMP_DIR } from "./opfsSupport";
 import { createOpfsSevenZipFs, openOpfsSyncHandle } from "./opfsSevenZipFs";
 import { buildSevenZipStoreLayout, parseSevenZipSltList } from "./sevenZipList";
@@ -55,8 +56,15 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 let ackWaiter: (() => void) | null = null;
 
 function waitForBatchAck(): Promise<void> {
-  return new Promise((resolve) => {
-    ackWaiter = resolve;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      ackWaiter = null;
+      reject(new Error("展開結果の保存待ちがタイムアウトしました。"));
+    }, WORKER_BATCH_ACK_TIMEOUT_MS);
+    ackWaiter = () => {
+      clearTimeout(timer);
+      resolve();
+    };
   });
 }
 
@@ -178,10 +186,24 @@ async function extractSevenZFromOpfsStore(
   post({ type: "progress", message: "7z 展開エンジンを準備中…", percent: 0, indeterminate: true });
   const stderrLines: string[] = [];
   const stdoutLines: string[] = [];
+  let emitExtractProgress = false;
+  let extractedFiles = 0;
   const sevenZip = await SevenZip({
     locateFile: () => sevenZipWasmUrl,
     print: (line: string) => {
       stdoutLines.push(line);
+      if (!emitExtractProgress) return;
+      if (/^Extracting\s+/i.test(line) || /\.(sfc|smc)$/i.test(line)) {
+        extractedFiles += 1;
+        if (extractedFiles === 1 || extractedFiles % 20 === 0) {
+          post({
+            type: "progress",
+            message: `7z アーカイブを展開中… (${extractedFiles} ファイル)`,
+            percent: 0,
+            indeterminate: true,
+          });
+        }
+      }
     },
     printErr: (line: string) => {
       if (line && stderrLines.length < 20) stderrLines.push(line);
@@ -198,6 +220,7 @@ async function extractSevenZFromOpfsStore(
   post({ type: "progress", message: "7z アーカイブを確認中…", percent: 0, indeterminate: true });
   stdoutLines.length = 0;
   runSevenZip(sevenZip, ["l", "-slt", `${inDir}/${archiveName}`]);
+  post({ type: "progress", message: "展開結果の保存先を準備中…", percent: 0, indeterminate: true });
   const listed = parseSevenZipSltList(stdoutLines.join("\n"));
   if (!listed.length) {
     throw new Error(stderrLines.length ? `7z 展開に失敗しました: ${stderrLines.join(" / ")}` : "7z アーカイブの内容を読み取れませんでした。");
@@ -208,6 +231,7 @@ async function extractSevenZFromOpfsStore(
     const opfsFs = createOpfsSevenZipFs(sevenZip.FS as never, layout, store);
     sevenZip.FS.mount(opfsFs as never, {}, outDir);
     post({ type: "progress", message: "7z アーカイブを展開中…", percent: 0, indeterminate: true });
+    emitExtractProgress = true;
     runSevenZip(sevenZip, ["x", `${inDir}/${archiveName}`, `-o${outDir}`, "-y"]);
   } finally {
     try {
@@ -222,6 +246,7 @@ async function extractSevenZFromOpfsStore(
     }
   }
 
+  post({ type: "progress", message: "展開した ROM を読み出し中…", percent: 0, indeterminate: true });
   let dir = await navigator.storage.getDirectory();
   for (const part of [OPFS_PACK_TMP_DIR, sessionId]) {
     dir = await dir.getDirectoryHandle(part);
@@ -346,12 +371,18 @@ async function extractSevenZ(
       return;
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error ?? "");
-      if (/同期書き込みを利用できません|createSyncAccessHandle|OPFS/i.test(msg)) {
+      if (consoleId === "sfc") {
+        throw error instanceof Error ? error : new Error(msg || "SFC パックの展開に失敗しました。");
+      }
+      if (/同期書き込みを利用できません|createSyncAccessHandle|OPFS|タイムアウト/i.test(msg)) {
         await extractSevenZToMemory(blob, consoleId);
         return;
       }
       throw error;
     }
+  }
+  if (consoleId === "sfc") {
+    throw new Error("SFC パックの展開には OPFS が必要です。保存領域を使えないため中止しました。");
   }
   await extractSevenZToMemory(blob, consoleId);
 }

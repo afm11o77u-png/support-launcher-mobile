@@ -7,6 +7,10 @@ import {
   rootFolderQuery,
   uploadUrl,
 } from "../domain/driveQuery";
+import { withTimeout } from "../emulator/asyncTimeout";
+
+const DOWNLOAD_CONNECT_TIMEOUT_MS = 30_000;
+const DOWNLOAD_READ_STALL_TIMEOUT_MS = 60_000;
 
 export class DriveApiError extends Error {
   constructor(
@@ -135,7 +139,11 @@ export class DriveSession {
 
   async downloadFileBytesById(fileId: string, opts: BinaryDownloadOptions = {}): Promise<Uint8Array<ArrayBuffer>> {
     const headers = new Headers({ Authorization: `Bearer ${this.token}` });
-    const response = await fetch(downloadUrl(fileId), { headers, signal: opts.signal });
+    const response = await withTimeout(
+      fetch(downloadUrl(fileId), { headers, signal: opts.signal }),
+      DOWNLOAD_CONNECT_TIMEOUT_MS,
+      "Google ドライブへの接続がタイムアウトしました。通信状態を確認してもう一度お試しください。",
+    );
     if (response.status === 401) {
       throw new DriveApiError("Google のサインインが切れました。設定からもう一度サインインしてください。", 401);
     }
@@ -160,7 +168,7 @@ export class DriveSession {
     const chunks: Uint8Array[] = [];
     let loaded = 0;
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readDownloadChunk(reader);
       if (done) break;
       if (value && value.byteLength > 0) {
         chunks.push(value);
@@ -181,7 +189,11 @@ export class DriveSession {
 
   async downloadFileChunksById(fileId: string, opts: BinaryChunkDownloadOptions): Promise<number> {
     const headers = new Headers({ Authorization: `Bearer ${this.token}` });
-    const response = await fetch(downloadUrl(fileId), { headers, signal: opts.signal });
+    const response = await withTimeout(
+      fetch(downloadUrl(fileId), { headers, signal: opts.signal }),
+      DOWNLOAD_CONNECT_TIMEOUT_MS,
+      "Google ドライブへの接続がタイムアウトしました。通信状態を確認してもう一度お試しください。",
+    );
     if (response.status === 401) {
       throw new DriveApiError("Google のサインインが切れました。設定からもう一度サインインしてください。", 401);
     }
@@ -198,24 +210,43 @@ export class DriveSession {
 
     if (!response.body) {
       const buf = new Uint8Array(await response.arrayBuffer());
-      await opts.onChunk(buf);
       opts.onProgress?.(buf.byteLength, total || buf.byteLength);
+      await opts.onChunk(buf);
       return buf.byteLength;
     }
 
     const reader = response.body.getReader();
     let loaded = 0;
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readDownloadChunk(reader);
       if (done) break;
       if (value && value.byteLength > 0) {
-        await opts.onChunk(value);
         loaded += value.byteLength;
         opts.onProgress?.(loaded, total);
+        await opts.onChunk(value);
       }
     }
     opts.onProgress?.(loaded, total || loaded);
     return loaded;
+  }
+}
+
+async function readDownloadChunk(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  try {
+    return await withTimeout(
+      reader.read(),
+      DOWNLOAD_READ_STALL_TIMEOUT_MS,
+      "ダウンロードが止まったため中止しました。通信状態を確認してもう一度お試しください。",
+    );
+  } catch (error) {
+    try {
+      await reader.cancel();
+    } catch {
+      /* ignore */
+    }
+    throw error;
   }
 }
 

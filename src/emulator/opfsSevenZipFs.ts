@@ -1,3 +1,4 @@
+import { OPFS_PREP_TIMEOUT_MS, withTimeout } from "./asyncTimeout";
 import type { SevenZipStoreLayout } from "./sevenZipList";
 
 type SyncHandle = {
@@ -252,12 +253,31 @@ export async function openOpfsSyncHandle(
   fileName: string,
   truncateSize?: number,
 ): Promise<SyncHandle> {
-  let dir = await navigator.storage.getDirectory();
+  let dir = await withTimeout(
+    navigator.storage.getDirectory(),
+    OPFS_PREP_TIMEOUT_MS,
+    "展開用 OPFS の準備がタイムアウトしました。",
+  );
   for (const part of dirParts) {
-    dir = await dir.getDirectoryHandle(part, { create: true });
+    dir = await withTimeout(
+      dir.getDirectoryHandle(part, { create: true }),
+      OPFS_PREP_TIMEOUT_MS,
+      "展開用 OPFS フォルダの準備がタイムアウトしました。",
+    );
   }
-  const fileHandle = await dir.getFileHandle(fileName, { create: true });
-  const handle = (await fileHandle.createSyncAccessHandle()) as unknown as SyncHandle;
+  const fileHandle = await withTimeout(
+    dir.getFileHandle(fileName, { create: true }),
+    OPFS_PREP_TIMEOUT_MS,
+    "展開用 OPFS ファイルの作成がタイムアウトしました。",
+  );
+  if (typeof fileHandle.createSyncAccessHandle !== "function") {
+    throw new Error("このブラウザでは OPFS の同期書き込みを利用できません。");
+  }
+  const handle = (await withTimeout(
+    fileHandle.createSyncAccessHandle(),
+    OPFS_PREP_TIMEOUT_MS,
+    "展開用 OPFS の同期書き込み開始がタイムアウトしました。",
+  )) as unknown as SyncHandle;
   if (typeof handle.getSize !== "function" || typeof handle.write !== "function") {
     throw new Error("このブラウザでは OPFS の同期書き込みを利用できません。");
   }

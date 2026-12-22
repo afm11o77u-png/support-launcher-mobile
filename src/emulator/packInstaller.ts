@@ -15,6 +15,14 @@ import type {
   WorkerExtractRequest,
   WorkerResponseMessage,
 } from "./archiveWorker";
+import {
+  EXTRACT_STALL_TIMEOUT_MS,
+  OPFS_PREP_TIMEOUT_MS,
+  WORKER_START_TIMEOUT_MS,
+  allowMemoryPackFallback,
+  errorMessage,
+  withTimeout,
+} from "./asyncTimeout";
 import { discardPackSession, downloadAndVerifyPackFile } from "./packDownload";
 import { createOpfsPackSession, isOpfsAvailable } from "./opfsSupport";
 import type { WebGamesLibraryDb } from "./webLibraryDb";
@@ -62,6 +70,7 @@ async function itemBlob(item: ExtractedFileItem, mime?: string): Promise<Blob> {
 export class WebRomPackInstaller {
   private abortController: AbortController | null = null;
   private activeWorker: Worker | null = null;
+  private activeExtractFail: ((error: Error) => void) | null = null;
   private cancelled = false;
   private opfsSessionId: string | null = null;
 
@@ -71,6 +80,8 @@ export class WebRomPackInstaller {
     this.cancelled = true;
     this.abortController?.abort();
     this.abortController = null;
+    this.activeExtractFail?.(new CancelledError());
+    this.activeExtractFail = null;
     if (this.activeWorker) {
       this.activeWorker.terminate();
       this.activeWorker = null;
@@ -95,8 +106,31 @@ export class WebRomPackInstaller {
 
       let writeChain: Promise<void> = Promise.resolve();
       let settled = false;
+      let stallTimer: ReturnType<typeof setTimeout> | null = null;
+      let startTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+        fail(new Error("アーカイブ展開ワーカーの起動がタイムアウトしました。"));
+      }, WORKER_START_TIMEOUT_MS);
+
+      const clearTimers = () => {
+        if (startTimer) {
+          clearTimeout(startTimer);
+          startTimer = null;
+        }
+        if (stallTimer) {
+          clearTimeout(stallTimer);
+          stallTimer = null;
+        }
+      };
+
+      const bumpStallTimer = () => {
+        if (stallTimer) clearTimeout(stallTimer);
+        stallTimer = setTimeout(() => {
+          fail(new Error("展開処理が止まったため中止しました。保存や展開の返事がありません。"));
+        }, EXTRACT_STALL_TIMEOUT_MS);
+      };
 
       const cleanup = () => {
+        clearTimers();
         if (this.activeWorker === worker) this.activeWorker = null;
         worker.terminate();
       };
@@ -104,15 +138,22 @@ export class WebRomPackInstaller {
       const fail = (err: Error) => {
         if (settled) return;
         settled = true;
+        if (this.activeExtractFail === fail) this.activeExtractFail = null;
         cleanup();
         reject(err);
       };
+      this.activeExtractFail = fail;
 
       worker.onerror = (event) => {
         fail(new Error(event.message || "アーカイブ展開ワーカーでエラーが発生しました。"));
       };
 
       worker.onmessage = (event: MessageEvent<WorkerResponseMessage>) => {
+        if (startTimer) {
+          clearTimeout(startTimer);
+          startTimer = null;
+        }
+        bumpStallTimer();
         if (this.cancelled) {
           fail(new CancelledError());
           return;
@@ -134,6 +175,7 @@ export class WebRomPackInstaller {
             .then(() => {
               if (settled) return;
               settled = true;
+              if (this.activeExtractFail === fail) this.activeExtractFail = null;
               cleanup();
               resolve(msg.totalExtracted);
             })
@@ -184,22 +226,47 @@ export class WebRomPackInstaller {
       const catalog = await this.fetchCatalog(drive, signal);
       this.ensureNotCancelled();
 
+      emit({
+        phase: "prepare-storage",
+        message: "保存の準備中…",
+        percent: 0,
+        indeterminate: true,
+      });
+
       if (isOpfsAvailable()) {
         try {
-          this.opfsSessionId = await createOpfsPackSession();
-        } catch {
+          this.opfsSessionId = await withTimeout(
+            createOpfsPackSession(),
+            OPFS_PREP_TIMEOUT_MS,
+            "保存領域（OPFS）の準備がタイムアウトしました。",
+          );
+        } catch (error) {
           this.opfsSessionId = null;
+          if (consoleId === "sfc") {
+            throw new Error(
+              `SFC パック用の保存領域を準備できませんでした。${errorMessage(error, "OPFS を利用できません。")}`,
+            );
+          }
         }
+      } else if (consoleId === "sfc") {
+        throw new Error("このブラウザでは保存領域（OPFS）を利用できないため、SFC パックを導入できません。");
       }
 
       const romEntry = consoleId === "fc" ? catalog.fcRom : catalog.sfcRom;
       const boxartEntry = consoleId === "fc" ? catalog.fcBoxart : catalog.sfcBoxart;
 
+      if (consoleId === "sfc" && !this.opfsSessionId) {
+        throw new Error("SFC パック用の保存領域を準備できませんでした。");
+      }
+      if (!allowMemoryPackFallback(romEntry.size) && !this.opfsSessionId) {
+        throw new Error("大容量パック用の保存領域を準備できませんでした。");
+      }
+
       emit({
         phase: "download-rom",
-        message: `${consoleId.toUpperCase()} ROM パックをダウンロード中…`,
+        message: "保存の準備中…",
         percent: 0,
-        indeterminate: false,
+        indeterminate: true,
       });
       const romPack = await downloadAndVerifyPackFile({
         drive,
@@ -209,6 +276,14 @@ export class WebRomPackInstaller {
         sessionId: this.opfsSessionId,
         fileName: romEntry.fileName || `${consoleId}-roms-pack.7z`,
         signal,
+        onStatus: (message) => {
+          emit({
+            phase: "download-rom",
+            message: `${consoleId.toUpperCase()} ROM: ${message}`,
+            percent: 0,
+            indeterminate: true,
+          });
+        },
         onProgress: ({ loaded, total }) => {
           const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
           emit({
@@ -226,9 +301,9 @@ export class WebRomPackInstaller {
 
       emit({
         phase: "download-boxart",
-        message: `${consoleId.toUpperCase()} パッケージ画像をダウンロード中…`,
+        message: "保存の準備中…",
         percent: 0,
-        indeterminate: false,
+        indeterminate: true,
       });
       const artPack = await downloadAndVerifyPackFile({
         drive,
@@ -238,6 +313,14 @@ export class WebRomPackInstaller {
         sessionId: this.opfsSessionId,
         fileName: boxartEntry.fileName || `${consoleId}-boxarts-pack.zip`,
         signal,
+        onStatus: (message) => {
+          emit({
+            phase: "download-boxart",
+            message: `${consoleId.toUpperCase()} 画像: ${message}`,
+            percent: 0,
+            indeterminate: true,
+          });
+        },
         onProgress: ({ loaded, total }) => {
           const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
           emit({
@@ -257,6 +340,12 @@ export class WebRomPackInstaller {
       await this.db.deletePackSourcedAssets(consoleId);
       this.ensureNotCancelled();
 
+      emit({
+        phase: "extract-rom",
+        message: `${consoleId.toUpperCase()} ROM パックを展開する準備中…`,
+        percent: 0,
+        indeterminate: true,
+      });
       await this.runExtractWorker(
         {
           kind: "rom-7z",
@@ -288,6 +377,12 @@ export class WebRomPackInstaller {
       );
       this.ensureNotCancelled();
 
+      emit({
+        phase: "extract-boxart",
+        message: `${consoleId.toUpperCase()} パッケージ画像を展開する準備中…`,
+        percent: 0,
+        indeterminate: true,
+      });
       await this.runExtractWorker(
         { kind: "boxart-zip", consoleId, blob: artPack.blob },
         async (items) => {
