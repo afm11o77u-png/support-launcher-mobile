@@ -3,17 +3,22 @@ import { hasAndroidBridge, installAndroidBridge } from "./androidBridge";
 import { clearToken, readToken, requestAccessToken } from "./auth/gis";
 import {
   DEVICE_MOBILE,
+  FILE_EMULATOR_FAVORITES,
   FILE_NOTES,
   FILE_YOUTUBE_SHORTCUTS,
   FILE_YOUTUBE_STATE,
   normalizeFolderName,
 } from "./domain/constants";
+import { mergeEmulatorFavorites, type GameConsole } from "./domain/games";
 import { parseGuideDocument, parseGuideIndex } from "./domain/guides";
 import { noteContentHash } from "./domain/notes";
 import { formatPosition } from "./domain/playback";
 import { planNotesSync, planPlaybackSync, planShortcutsSync } from "./domain/syncPlan";
 import { compareUtc, nowIso } from "./domain/time";
 import { DriveApiError, DriveSession } from "./drive/client";
+import { WebRomPackInstaller } from "./emulator/packInstaller";
+import { WebEmulatorOverlay } from "./emulator/webEmulatorOverlay";
+import { WebGamesLibraryDb } from "./emulator/webLibraryDb";
 import {
   loadMeta,
   loadNotes,
@@ -108,11 +113,124 @@ tabButtons.guides.addEventListener("click", () => {
 });
 tabButtons.games.addEventListener("click", () => showTab("games"));
 
-games.onInstallPack((consoleId) => window.AndroidBridge?.onInstallRomPack?.(consoleId));
-games.onCancelInstall(() => window.AndroidBridge?.onCancelRomPackInstall?.());
-games.onDeletePack((consoleId) => window.AndroidBridge?.onDeleteRomPack?.(consoleId));
-games.onLaunchGame((rom) => window.AndroidBridge?.onLaunchGame?.(rom.console, rom.fileName));
-games.onToggleFavorite((rom) => window.AndroidBridge?.onToggleFavoriteGame?.(rom.console, rom.fileName));
+const webGamesDb = isAndroid ? null : new WebGamesLibraryDb();
+const webPackInstaller = webGamesDb ? new WebRomPackInstaller(webGamesDb) : null;
+const webEmulator = webGamesDb ? new WebEmulatorOverlay(webGamesDb) : null;
+
+async function refreshWebGamesState(): Promise<void> {
+  if (!webGamesDb) return;
+  try {
+    const state = await webGamesDb.buildGamesState();
+    games.setState(state);
+  } catch (error) {
+    setStatus(errorText(error), true);
+  }
+}
+
+async function installWebRomPack(consoleId: GameConsole): Promise<void> {
+  if (!webPackInstaller || !webGamesDb) return;
+  if (consoleId === "sfc") {
+    const ok = window.confirm(
+      "SFC パックは約 1.15GB あるため、iPhone / iPad の Safari ではブラウザのメモリ制限により導入に失敗する場合があります。\n\n失敗する場合は、ゲームタブ上部の「ROMファイルを追加」から個別の .sfc / .smc / .zip ファイルを追加してください。\n\nこのまま SFC パックの導入を試しますか？",
+    );
+    if (!ok) return;
+  }
+  if (!loadSettings().clientId.trim()) {
+    openSettings();
+    setStatus("先にウェブ用クライアント ID を保存して Google にサインインしてください。", true);
+    return;
+  }
+  try {
+    await withDrive(async (drive) => {
+      await webPackInstaller.installConsolePack(consoleId, drive, (p) => games.setProgress(p));
+    });
+  } catch (error) {
+    setStatus(errorText(error), true);
+  } finally {
+    await refreshWebGamesState();
+  }
+}
+
+async function syncWebFavoritesWithDrive(drive: DriveSession, stamp: string): Promise<string | null> {
+  if (!webGamesDb) return null;
+  const localEntries = await webGamesDb.getFavoriteEntries();
+  const remoteJson = await drive.readRootFile(FILE_EMULATOR_FAVORITES);
+  const plan = mergeEmulatorFavorites(localEntries, remoteJson, stamp);
+  if (plan.uploadJson) {
+    await drive.writeRootFile(FILE_EMULATOR_FAVORITES, plan.uploadJson);
+  }
+  if (plan.localChanged) {
+    await webGamesDb.applySyncedFavoriteEntries(plan.merged);
+    await refreshWebGamesState();
+  }
+  if (plan.uploadJson) return "ゲームお気に入りを送りました";
+  if (plan.localChanged) return "ゲームお気に入りを受け取りました";
+  return null;
+}
+
+if (isAndroid) {
+  games.onInstallPack((consoleId) => window.AndroidBridge?.onInstallRomPack?.(consoleId));
+  games.onCancelInstall(() => window.AndroidBridge?.onCancelRomPackInstall?.());
+  games.onDeletePack((consoleId) => window.AndroidBridge?.onDeleteRomPack?.(consoleId));
+  games.onLaunchGame((rom) => window.AndroidBridge?.onLaunchGame?.(rom.console, rom.fileName));
+  games.onToggleFavorite((rom) => window.AndroidBridge?.onToggleFavoriteGame?.(rom.console, rom.fileName));
+} else {
+  games.onInstallPack((consoleId) => {
+    void installWebRomPack(consoleId);
+  });
+  games.onCancelInstall(() => {
+    webPackInstaller?.cancel();
+  });
+  games.onDeletePack((consoleId) => {
+    void (async () => {
+      if (!webGamesDb) return;
+      try {
+        await webGamesDb.deleteConsolePack(consoleId);
+        await refreshWebGamesState();
+        setStatus(`${consoleId.toUpperCase()} パックを削除しました（セーブデータは残しています）。`);
+      } catch (error) {
+        setStatus(errorText(error), true);
+      }
+    })();
+  });
+  games.onImportFiles((files) => {
+    void (async () => {
+      if (!webPackInstaller) return;
+      try {
+        await webPackInstaller.importManualFiles(files, (p) => games.setProgress(p));
+      } catch (error) {
+        setStatus(errorText(error), true);
+      } finally {
+        await refreshWebGamesState();
+      }
+    })();
+  });
+  games.onLaunchGame((rom) => {
+    if (!webEmulator) return;
+    void webEmulator
+      .launch(rom, () => {
+        void refreshWebGamesState();
+      })
+      .catch((error: unknown) => setStatus(errorText(error), true));
+  });
+  games.onToggleFavorite((rom) => {
+    void (async () => {
+      if (!webGamesDb) return;
+      const stamp = nowIso();
+      await webGamesDb.toggleFavorite(rom.console, rom.fileName, stamp);
+      await refreshWebGamesState();
+      if (readToken()) {
+        try {
+          await withDrive(async (drive) => {
+            await syncWebFavoritesWithDrive(drive, stamp);
+          });
+        } catch {
+          /* オフラインや権限未設定でもローカルのお気に入り変更は保持 */
+        }
+      }
+    })();
+  });
+}
 
 youtube.onBook((book) => saveShortcuts(book));
 notes.onChange((list) => {
@@ -333,6 +451,15 @@ async function syncAll(): Promise<void> {
       } catch (error) {
         errors.push(errorText(error));
       }
+
+      if (!isAndroid) {
+        try {
+          const favMsg = await syncWebFavoritesWithDrive(drive, stamp);
+          if (favMsg) messages.push(favMsg);
+        } catch (error) {
+          errors.push(errorText(error));
+        }
+      }
     });
   } catch (error) {
     errors.push(errorText(error));
@@ -389,6 +516,9 @@ if (isAndroid) {
   tabs.hidden = true;
   showTab("notes");
   installAndroidBridge({ notes, guides, games, showTab, saveNotes });
-} else if (readToken()) {
-  void syncAll();
+} else {
+  void refreshWebGamesState();
+  if (readToken()) {
+    void syncAll();
+  }
 }

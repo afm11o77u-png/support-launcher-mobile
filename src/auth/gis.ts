@@ -1,8 +1,9 @@
-import { DRIVE_FILE_SCOPE } from "../domain/constants";
+import { DRIVE_WEB_SCOPES } from "../domain/constants";
 
 interface TokenResponse {
   access_token?: string;
   expires_in?: number;
+  scope?: string;
   error?: string;
   error_description?: string;
 }
@@ -37,6 +38,7 @@ const SCRIPT = "https://accounts.google.com/gsi/client";
 export interface AccessToken {
   accessToken: string;
   expiresAt: number;
+  scope?: string;
 }
 
 let loading: Promise<void> | null = null;
@@ -93,14 +95,18 @@ export async function requestAccessToken(clientId: string, consent = false): Pro
   const token = await new Promise<AccessToken>((resolve, reject) => {
     const client = google.accounts.oauth2.initTokenClient({
       client_id: id,
-      scope: DRIVE_FILE_SCOPE,
+      scope: DRIVE_WEB_SCOPES,
       callback: (response) => {
         if (!response.access_token) {
           reject(new Error(response.error_description || response.error || "サインインがキャンセルされました。"));
           return;
         }
         const expiresIn = Number(response.expires_in) || 3600;
-        resolve({ accessToken: response.access_token, expiresAt: Date.now() + expiresIn * 1000 });
+        resolve({
+          accessToken: response.access_token,
+          expiresAt: Date.now() + expiresIn * 1000,
+          scope: typeof response.scope === "string" ? response.scope : undefined,
+        });
       },
       error_callback: (error) => reject(new Error(error.message || error.type || "サインインに失敗しました。")),
     });

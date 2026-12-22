@@ -17,6 +17,7 @@ export interface GamesHandle {
   onDeletePack(listener: (consoleId: GameConsole) => void): void;
   onLaunchGame(listener: (rom: RomEntry) => void): void;
   onToggleFavorite(listener: (rom: RomEntry) => void): void;
+  onImportFiles(listener: (files: File[]) => void): void;
 }
 
 const PAGE_SIZE = 120;
@@ -35,23 +36,40 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
   let deleteListener: (consoleId: GameConsole) => void = () => undefined;
   let launchListener: (rom: RomEntry) => void = () => undefined;
   let favoriteListener: (rom: RomEntry) => void = () => undefined;
+  let importFilesListener: (files: File[]) => void = () => undefined;
 
+  const manualSection = h("div", { class: "game-manual-bar", hidden: isAndroid });
+  const manualFileInput = h("input", {
+    hidden: true,
+    attrs: {
+      type: "file",
+      multiple: "",
+      accept: ".nes,.fds,.unf,.unif,.sfc,.smc,.fig,.swc,.bs,.zip",
+    },
+  }) as HTMLInputElement;
+  const manualAddBtn = h("button", {
+    class: "primary",
+    type: "button",
+    text: "ROMファイルを追加",
+  }) as HTMLButtonElement;
+  manualAddBtn.addEventListener("click", () => {
+    manualFileInput.value = "";
+    manualFileInput.click();
+  });
+  manualFileInput.addEventListener("change", () => {
+    const selected = manualFileInput.files ? Array.from(manualFileInput.files) : [];
+    if (selected.length > 0) importFilesListener(selected);
+  });
   if (!isAndroid) {
-    root.append(
-      h("div", {
-        class: "banner",
-        text: "FC / SFC ネイティブエミュレーターと ROM パック導入は Android アプリ専用機能です。Android 版サポートランチャーからご利用ください。",
+    const info = h("div", { class: "game-manual-info" });
+    info.append(
+      h("strong", { text: "ローカルから ROM を追加" }),
+      h("span", {
+        class: "muted",
+        text: ".nes / .sfc / .smc / .zip（複数選択可）を端末の「ファイル」から追加できます",
       }),
     );
-    return {
-      setState: () => undefined,
-      setProgress: () => undefined,
-      onInstallPack: () => undefined,
-      onCancelInstall: () => undefined,
-      onDeletePack: () => undefined,
-      onLaunchGame: () => undefined,
-      onToggleFavorite: () => undefined,
-    };
+    manualSection.append(info, manualAddBtn, manualFileInput);
   }
 
   const packSection = h("div", { class: "game-packs" });
@@ -115,7 +133,11 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
     searchInput.focus({ preventScroll: true });
   });
 
-  root.append(packSection, progressBox, recentSection, controlsSection, listSection);
+  if (isAndroid) {
+    root.append(packSection, progressBox, recentSection, controlsSection, listSection);
+  } else {
+    root.append(manualSection, packSection, progressBox, recentSection, controlsSection, listSection);
+  }
 
   function renderPacks(): void {
     clear(packSection);
@@ -124,6 +146,7 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
       { id: "sfc", title: "SFC (スーパーファミコン)", installLabel: "SFCパック導入" },
     ];
     const busy = Boolean(progress?.active);
+    manualAddBtn.disabled = busy;
 
     for (const item of items) {
       const info = state.packs[item.id];
@@ -308,7 +331,9 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
       listSection.append(
         h("p", {
           class: "empty",
-          text: "ゲームがまだありません。上の「FCパック導入」または「SFCパック導入」からダウンロードしてください。",
+          text: isAndroid
+            ? "ゲームがまだありません。上の「FCパック導入」または「SFCパック導入」からダウンロードしてください。"
+            : "ゲームがまだありません。上の「ROMファイルを追加」または「FCパック導入」「SFCパック導入」から追加してください。",
         }),
       );
       return;
@@ -416,6 +441,9 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
     },
     onToggleFavorite(listener) {
       favoriteListener = listener;
+    },
+    onImportFiles(listener) {
+      importFilesListener = listener;
     },
   };
 }

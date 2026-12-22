@@ -17,6 +17,16 @@ export class DriveApiError extends Error {
   }
 }
 
+export interface BinaryDownloadOptions {
+  signal?: AbortSignal;
+  expectedSize?: number;
+  onProgress?: (loaded: number, total: number) => void;
+}
+
+function readonlyScopeErrorMessage(status: number): string {
+  return `Google ドライブの読み取り権限が不足しているか、対象ファイルにアクセスできません（HTTP ${status}）。「設定」から「再サインイン」を実行して Google ドライブの読み取り権限を許可してからもう一度お試しください。`;
+}
+
 async function authorized(token: string, url: string, init: RequestInit = {}): Promise<string> {
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${token}`);
@@ -101,6 +111,68 @@ export class DriveSession {
     const id = firstFileId(listed);
     if (!id) return null;
     return authorized(this.token, downloadUrl(id));
+  }
+
+  async readFileTextById(fileId: string, signal?: AbortSignal): Promise<string> {
+    const headers = new Headers({ Authorization: `Bearer ${this.token}` });
+    const response = await fetch(downloadUrl(fileId), { headers, signal });
+    const text = await response.text();
+    if (response.status === 401) {
+      throw new DriveApiError("Google のサインインが切れました。設定からもう一度サインインしてください。", 401);
+    }
+    if (response.status === 403 || response.status === 404) {
+      throw new DriveApiError(readonlyScopeErrorMessage(response.status), response.status);
+    }
+    if (!response.ok) {
+      throw new DriveApiError(`Google Drive API ${response.status}: ${text.slice(0, 240)}`, response.status);
+    }
+    return text;
+  }
+
+  async downloadFileBytesById(fileId: string, opts: BinaryDownloadOptions = {}): Promise<Uint8Array<ArrayBuffer>> {
+    const headers = new Headers({ Authorization: `Bearer ${this.token}` });
+    const response = await fetch(downloadUrl(fileId), { headers, signal: opts.signal });
+    if (response.status === 401) {
+      throw new DriveApiError("Google のサインインが切れました。設定からもう一度サインインしてください。", 401);
+    }
+    if (response.status === 403 || response.status === 404) {
+      throw new DriveApiError(readonlyScopeErrorMessage(response.status), response.status);
+    }
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new DriveApiError(`Google Drive API ${response.status}: ${text.slice(0, 240)}`, response.status);
+    }
+
+    const headerLen = Number(response.headers.get("content-length") || 0);
+    const total = headerLen > 0 ? headerLen : Math.max(0, opts.expectedSize ?? 0);
+
+    if (!response.body) {
+      const buf = new Uint8Array(await response.arrayBuffer());
+      opts.onProgress?.(buf.byteLength, total || buf.byteLength);
+      return buf;
+    }
+
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let loaded = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(value);
+        loaded += value.byteLength;
+        opts.onProgress?.(loaded, total);
+      }
+    }
+
+    const combined = new Uint8Array(loaded);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    opts.onProgress?.(loaded, total || loaded);
+    return combined;
   }
 }
 

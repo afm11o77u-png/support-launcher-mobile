@@ -34,7 +34,7 @@ export function renderSettings(layer: HTMLElement, settings: Settings, actions: 
   for (const step of [
     "PC版と同じ Google Cloud プロジェクトで、ウェブ アプリケーション用の OAuth クライアント ID を作ります。",
     "承認済み JavaScript 生成元に https://afm11o77u-png.github.io を登録します。",
-    "スコープは https://www.googleapis.com/auth/drive.file です。テスト中なら自分の Gmail をテストユーザーに入れます。",
+    "スコープは drive.file と drive.readonly（ROMパック取得用）を使います。権限が不足する場合は「再サインイン」を押して許可してください。テスト中なら自分の Gmail をテストユーザーに入れます。",
     "クライアント ID をここに貼り付け、同期フォルダ名は PC と同じ（既定 SupportLauncherSync）にします。",
   ]) steps.append(h("li", { text: step }));
   help.append(steps);
