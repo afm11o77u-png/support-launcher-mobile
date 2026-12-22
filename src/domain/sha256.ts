@@ -13,42 +13,97 @@ function rotr(value: number, bits: number): number {
   return (value >>> bits) | (value << (32 - bits));
 }
 
-export function sha256Bytes(bytes: Uint8Array): Uint8Array {
-  const bitLen = bytes.length * 8;
-  const padLen = (56 - ((bytes.length + 1) % 64) + 64) % 64;
-  const total = bytes.length + 1 + padLen + 8;
-  const buf = new Uint8Array(total);
-  buf.set(bytes);
-  buf[bytes.length] = 0x80;
-  const view = new DataView(buf.buffer);
-  view.setUint32(total - 8, Math.floor(bitLen / 0x100000000));
-  view.setUint32(total - 4, bitLen >>> 0);
+function bytesToHex(bytes: Uint8Array, upper: boolean): string {
+  let hex = "";
+  for (const byte of bytes) {
+    const part = byte.toString(16).padStart(2, "0");
+    hex += upper ? part.toUpperCase() : part;
+  }
+  return hex;
+}
 
-  let h0 = 0x6a09e667;
-  let h1 = 0xbb67ae85;
-  let h2 = 0x3c6ef372;
-  let h3 = 0xa54ff53a;
-  let h4 = 0x510e527f;
-  let h5 = 0x9b05688c;
-  let h6 = 0x1f83d9ab;
-  let h7 = 0x5be0cd19;
-  const w = new Uint32Array(64);
+export class Sha256Hasher {
+  private readonly h = new Uint32Array([
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ]);
+  private readonly block = new Uint8Array(64);
+  private readonly aligned = new Uint8Array(64);
+  private readonly w = new Uint32Array(64);
+  private blockLen = 0;
+  private bytesHashed = 0;
+  private finished = false;
 
-  for (let offset = 0; offset < total; offset += 64) {
-    for (let t = 0; t < 16; t++) w[t] = view.getUint32(offset + t * 4);
+  update(chunk: Uint8Array): this {
+    if (this.finished) throw new Error("SHA-256 is already finished");
+    this.bytesHashed += chunk.byteLength;
+    let offset = 0;
+    if (this.blockLen > 0) {
+      const take = Math.min(64 - this.blockLen, chunk.byteLength);
+      this.block.set(chunk.subarray(0, take), this.blockLen);
+      this.blockLen += take;
+      offset = take;
+      if (this.blockLen === 64) {
+        this.compress(this.block, 0);
+        this.blockLen = 0;
+      }
+    }
+    while (offset + 64 <= chunk.byteLength) {
+      this.compress(chunk, offset);
+      offset += 64;
+    }
+    if (offset < chunk.byteLength) {
+      this.block.set(chunk.subarray(offset), 0);
+      this.blockLen = chunk.byteLength - offset;
+    }
+    return this;
+  }
+
+  digest(): Uint8Array {
+    if (this.finished) throw new Error("SHA-256 is already finished");
+    this.finished = true;
+    const bitLenHi = Math.floor(this.bytesHashed / 0x20000000);
+    const bitLenLo = (this.bytesHashed << 3) >>> 0;
+    this.block[this.blockLen] = 0x80;
+    this.blockLen += 1;
+    if (this.blockLen > 56) {
+      this.block.fill(0, this.blockLen);
+      this.compress(this.block, 0);
+      this.blockLen = 0;
+    }
+    this.block.fill(0, this.blockLen, 56);
+    const view = new DataView(this.block.buffer);
+    view.setUint32(56, bitLenHi);
+    view.setUint32(60, bitLenLo);
+    this.compress(this.block, 0);
+
+    const out = new Uint8Array(32);
+    const ov = new DataView(out.buffer);
+    for (let i = 0; i < 8; i++) ov.setUint32(i * 4, this.h[i]);
+    return out;
+  }
+
+  digestHexLower(): string {
+    return bytesToHex(this.digest(), false);
+  }
+
+  private compress(data: Uint8Array, offset: number): void {
+    this.aligned.set(data.subarray(offset, offset + 64));
+    const view = new DataView(this.aligned.buffer);
+    const w = this.w;
+    for (let t = 0; t < 16; t++) w[t] = view.getUint32(t * 4);
     for (let t = 16; t < 64; t++) {
       const s0 = rotr(w[t - 15], 7) ^ rotr(w[t - 15], 18) ^ (w[t - 15] >>> 3);
       const s1 = rotr(w[t - 2], 17) ^ rotr(w[t - 2], 19) ^ (w[t - 2] >>> 10);
       w[t] = (w[t - 16] + s0 + w[t - 7] + s1) >>> 0;
     }
-    let a = h0;
-    let b = h1;
-    let c = h2;
-    let d = h3;
-    let e = h4;
-    let f = h5;
-    let g = h6;
-    let h = h7;
+    let a = this.h[0];
+    let b = this.h[1];
+    let c = this.h[2];
+    let d = this.h[3];
+    let e = this.h[4];
+    let f = this.h[5];
+    let g = this.h[6];
+    let h = this.h[7];
     for (let t = 0; t < 64; t++) {
       const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
       const ch = (e & f) ^ (~e & g);
@@ -65,34 +120,32 @@ export function sha256Bytes(bytes: Uint8Array): Uint8Array {
       b = a;
       a = (temp1 + temp2) >>> 0;
     }
-    h0 = (h0 + a) >>> 0;
-    h1 = (h1 + b) >>> 0;
-    h2 = (h2 + c) >>> 0;
-    h3 = (h3 + d) >>> 0;
-    h4 = (h4 + e) >>> 0;
-    h5 = (h5 + f) >>> 0;
-    h6 = (h6 + g) >>> 0;
-    h7 = (h7 + h) >>> 0;
+    this.h[0] = (this.h[0] + a) >>> 0;
+    this.h[1] = (this.h[1] + b) >>> 0;
+    this.h[2] = (this.h[2] + c) >>> 0;
+    this.h[3] = (this.h[3] + d) >>> 0;
+    this.h[4] = (this.h[4] + e) >>> 0;
+    this.h[5] = (this.h[5] + f) >>> 0;
+    this.h[6] = (this.h[6] + g) >>> 0;
+    this.h[7] = (this.h[7] + h) >>> 0;
   }
+}
 
-  const out = new Uint8Array(32);
-  const ov = new DataView(out.buffer);
-  ov.setUint32(0, h0);
-  ov.setUint32(4, h1);
-  ov.setUint32(8, h2);
-  ov.setUint32(12, h3);
-  ov.setUint32(16, h4);
-  ov.setUint32(20, h5);
-  ov.setUint32(24, h6);
-  ov.setUint32(28, h7);
-  return out;
+export function sha256Bytes(bytes: Uint8Array): Uint8Array {
+  return new Sha256Hasher().update(bytes).digest();
+}
+
+export async function sha256BlobHexLower(blob: Blob, chunkSize = 4 * 1024 * 1024): Promise<string> {
+  const hasher = new Sha256Hasher();
+  for (let offset = 0; offset < blob.size; offset += chunkSize) {
+    const slice = blob.slice(offset, Math.min(blob.size, offset + chunkSize));
+    hasher.update(new Uint8Array(await slice.arrayBuffer()));
+  }
+  return hasher.digestHexLower();
 }
 
 export function sha256Hex(text: string): string {
-  const digest = sha256Bytes(new TextEncoder().encode(text));
-  let hex = "";
-  for (const byte of digest) hex += byte.toString(16).padStart(2, "0");
-  return hex.toUpperCase();
+  return bytesToHex(sha256Bytes(new TextEncoder().encode(text)), true);
 }
 
 /** PC 版 ContentHash と同じく、SHA-256 十六進（大文字）の先頭 16 文字。 */

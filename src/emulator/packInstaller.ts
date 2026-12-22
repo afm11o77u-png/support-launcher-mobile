@@ -15,6 +15,8 @@ import type {
   WorkerExtractRequest,
   WorkerResponseMessage,
 } from "./archiveWorker";
+import { discardPackSession, downloadAndVerifyPackFile } from "./packDownload";
+import { createOpfsPackSession, isOpfsAvailable } from "./opfsSupport";
 import type { WebGamesLibraryDb } from "./webLibraryDb";
 
 function consoleLabel(consoleId: GameConsole): string {
@@ -35,7 +37,7 @@ function friendlyInstallError(consoleId: GameConsole, error: unknown): string {
   if (error instanceof DriveApiError) return error.message;
   if (isMemoryError(error)) {
     return consoleId === "sfc"
-      ? "SFC パック（約 1.15GB）の処理中にブラウザのメモリまたは容量制限に達しました。iPhone / iPad では上の「ROMファイルを追加」から個別の .sfc / .smc / .zip ファイルを追加して遊んでください。"
+      ? "SFC パック（約 1.15GB）の処理中にブラウザのメモリまたは容量制限に達しました。空き容量を確認してもう一度お試しください。"
       : "ブラウザのメモリまたは保存容量が不足しているため導入できませんでした。空き容量を確認してもう一度お試しください。";
   }
   if (error instanceof Error && error.message) return error.message;
@@ -48,10 +50,20 @@ class CancelledError extends Error {
   }
 }
 
+async function itemBlob(item: ExtractedFileItem, mime?: string): Promise<Blob> {
+  if (item.blob) {
+    const bytes = await item.blob.arrayBuffer();
+    return new Blob([bytes], mime ? { type: mime } : undefined);
+  }
+  if (item.buffer) return new Blob([item.buffer], mime ? { type: mime } : undefined);
+  return new Blob([]);
+}
+
 export class WebRomPackInstaller {
   private abortController: AbortController | null = null;
   private activeWorker: Worker | null = null;
   private cancelled = false;
+  private opfsSessionId: string | null = null;
 
   constructor(private readonly db: WebGamesLibraryDb) {}
 
@@ -109,9 +121,10 @@ export class WebRomPackInstaller {
         if (msg.type === "progress") {
           onProgress(msg.message, msg.percent, msg.indeterminate);
         } else if (msg.type === "batch") {
-          writeChain = writeChain.then(() => {
+          writeChain = writeChain.then(async () => {
             if (this.cancelled) throw new CancelledError();
-            return onBatch(msg.items);
+            await onBatch(msg.items);
+            worker.postMessage({ type: "batch-ack" });
           });
           writeChain.catch((err: unknown) => {
             fail(err instanceof Error ? err : new Error(String(err)));
@@ -150,6 +163,7 @@ export class WebRomPackInstaller {
     this.abortController = new AbortController();
     const signal = this.abortController.signal;
     const label = consoleLabel(consoleId);
+    let packTouched = false;
 
     const emit = (patch: Partial<EmulatorProgress> & { phase: string; message: string }) => {
       onProgress({
@@ -170,20 +184,32 @@ export class WebRomPackInstaller {
       const catalog = await this.fetchCatalog(drive, signal);
       this.ensureNotCancelled();
 
+      if (isOpfsAvailable()) {
+        try {
+          this.opfsSessionId = await createOpfsPackSession();
+        } catch {
+          this.opfsSessionId = null;
+        }
+      }
+
       const romEntry = consoleId === "fc" ? catalog.fcRom : catalog.sfcRom;
       const boxartEntry = consoleId === "fc" ? catalog.fcBoxart : catalog.sfcBoxart;
 
-      // 1. ROM パック (7z)
       emit({
         phase: "download-rom",
         message: `${consoleId.toUpperCase()} ROM パックをダウンロード中…`,
         percent: 0,
         indeterminate: false,
       });
-      const romBytes = await drive.downloadFileBytesById(romEntry.fileId, {
-        signal,
+      const romPack = await downloadAndVerifyPackFile({
+        drive,
+        fileId: romEntry.fileId,
+        expectedSha256: romEntry.sha256,
         expectedSize: romEntry.size,
-        onProgress: (loaded, total) => {
+        sessionId: this.opfsSessionId,
+        fileName: romEntry.fileName || `${consoleId}-roms-pack.7z`,
+        signal,
+        onProgress: ({ loaded, total }) => {
           const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
           emit({
             phase: "download-rom",
@@ -198,42 +224,21 @@ export class WebRomPackInstaller {
       });
       this.ensureNotCancelled();
 
-      const romBlob = new Blob([romBytes], { type: "application/x-7z-compressed" });
-      await this.runExtractWorker(
-        { kind: "rom-7z", consoleId, blob: romBlob },
-        async (items) => {
-          await this.db.putRomsBatch(
-            items.map((item) => ({
-              console: item.console,
-              fileName: item.fileName,
-              data: new Blob([item.buffer]),
-              source: "pack",
-            })),
-          );
-        },
-        (message, percent, indeterminate) => {
-          emit({
-            phase: "extract-rom",
-            message: `${consoleId.toUpperCase()} ROM: ${message}`,
-            percent,
-            indeterminate,
-          });
-        },
-      );
-      await this.db.updatePackMeta(consoleId, { romSha256: romEntry.sha256 });
-      this.ensureNotCancelled();
-
-      // 2. パッケージ画像パック (zip)
       emit({
         phase: "download-boxart",
         message: `${consoleId.toUpperCase()} パッケージ画像をダウンロード中…`,
         percent: 0,
         indeterminate: false,
       });
-      const artBytes = await drive.downloadFileBytesById(boxartEntry.fileId, {
-        signal,
+      const artPack = await downloadAndVerifyPackFile({
+        drive,
+        fileId: boxartEntry.fileId,
+        expectedSha256: boxartEntry.sha256,
         expectedSize: boxartEntry.size,
-        onProgress: (loaded, total) => {
+        sessionId: this.opfsSessionId,
+        fileName: boxartEntry.fileName || `${consoleId}-boxarts-pack.zip`,
+        signal,
+        onProgress: ({ loaded, total }) => {
           const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
           emit({
             phase: "download-boxart",
@@ -248,17 +253,53 @@ export class WebRomPackInstaller {
       });
       this.ensureNotCancelled();
 
-      const artBlob = new Blob([artBytes], { type: "application/zip" });
+      packTouched = true;
+      await this.db.deletePackSourcedAssets(consoleId);
+      this.ensureNotCancelled();
+
       await this.runExtractWorker(
-        { kind: "boxart-zip", consoleId, blob: artBlob },
+        {
+          kind: "rom-7z",
+          consoleId,
+          blob: romPack.blob,
+          opfsSessionId: romPack.storedInOpfs ? this.opfsSessionId ?? undefined : undefined,
+          opfsStoreName: romPack.storedInOpfs ? `${consoleId}-extract-store.bin` : undefined,
+        },
         async (items) => {
-          await this.db.putBoxartsBatch(
-            items.map((item) => ({
+          const entries = [];
+          for (const item of items) {
+            entries.push({
               console: item.console,
               fileName: item.fileName,
-              data: new Blob([item.buffer], { type: imageMime(item.fileName) }),
-            })),
-          );
+              data: await itemBlob(item),
+              source: "pack" as const,
+            });
+          }
+          await this.db.putRomsBatch(entries);
+        },
+        (message, percent, indeterminate) => {
+          emit({
+            phase: "extract-rom",
+            message: `${consoleId.toUpperCase()} ROM: ${message}`,
+            percent,
+            indeterminate,
+          });
+        },
+      );
+      this.ensureNotCancelled();
+
+      await this.runExtractWorker(
+        { kind: "boxart-zip", consoleId, blob: artPack.blob },
+        async (items) => {
+          const entries = [];
+          for (const item of items) {
+            entries.push({
+              console: item.console,
+              fileName: item.fileName,
+              data: await itemBlob(item, imageMime(item.fileName)),
+            });
+          }
+          await this.db.putBoxartsBatch(entries);
         },
         (message, percent, indeterminate) => {
           emit({
@@ -269,7 +310,11 @@ export class WebRomPackInstaller {
           });
         },
       );
-      await this.db.updatePackMeta(consoleId, { boxartSha256: boxartEntry.sha256 });
+
+      await this.db.updatePackMeta(consoleId, {
+        romSha256: romEntry.sha256,
+        boxartSha256: boxartEntry.sha256,
+      });
 
       emit({
         phase: "done",
@@ -279,6 +324,13 @@ export class WebRomPackInstaller {
         active: false,
       });
     } catch (error) {
+      if (packTouched) {
+        try {
+          await this.db.deletePackSourcedAssets(consoleId);
+        } catch {
+          /* ignore rollback errors */
+        }
+      }
       const isAbort =
         this.cancelled ||
         error instanceof CancelledError ||
@@ -309,6 +361,9 @@ export class WebRomPackInstaller {
         this.activeWorker.terminate();
         this.activeWorker = null;
       }
+      const sessionId = this.opfsSessionId;
+      this.opfsSessionId = null;
+      await discardPackSession(sessionId);
     }
   }
 
@@ -350,14 +405,16 @@ export class WebRomPackInstaller {
           const count = await this.runExtractWorker(
             { kind: "manual-zip" as WorkerExtractKind, blob: file },
             async (items) => {
-              await this.db.putRomsBatch(
-                items.map((item) => ({
+              const entries = [];
+              for (const item of items) {
+                entries.push({
                   console: item.console,
                   fileName: item.fileName,
-                  data: new Blob([item.buffer]),
-                  source: "manual",
-                })),
-              );
+                  data: await itemBlob(item),
+                  source: "manual" as const,
+                });
+              }
+              await this.db.putRomsBatch(entries);
             },
             (message, subPct, indeterminate) => {
               emit({

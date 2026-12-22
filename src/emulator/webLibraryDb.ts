@@ -158,6 +158,36 @@ export class WebGamesLibraryDb {
     await this.setMeta("packs", current);
   }
 
+  async clearPackMeta(consoleId: GameConsole): Promise<void> {
+    await this.updatePackMeta(consoleId, { romSha256: "", boxartSha256: "" });
+  }
+
+  async deletePackSourcedAssets(consoleId: GameConsole): Promise<void> {
+    const db = await this.open();
+    const tx = db.transaction([STORE_ROMS, STORE_BOXARTS], "readwrite");
+
+    const romIndex = tx.objectStore(STORE_ROMS).index("by_console");
+    const romRecords = await requestToPromise<StoredRomRecord[]>(romIndex.getAll(consoleId));
+    for (const rec of romRecords) {
+      if (rec.source === "pack") tx.objectStore(STORE_ROMS).delete(rec.key);
+    }
+
+    const artIndex = tx.objectStore(STORE_BOXARTS).index("by_console");
+    const artKeys = await requestToPromise<IDBValidKey[]>(artIndex.getAllKeys(consoleId));
+    for (const k of artKeys) {
+      tx.objectStore(STORE_BOXARTS).delete(k);
+      const keyStr = String(k);
+      const url = this.boxartUrlCache.get(keyStr);
+      if (url) {
+        URL.revokeObjectURL(url);
+        this.boxartUrlCache.delete(keyStr);
+      }
+    }
+
+    await txDone(tx);
+    await this.clearPackMeta(consoleId);
+  }
+
   async putRomsBatch(
     entries: Array<{ console: GameConsole; fileName: string; data: Blob; source: "pack" | "manual" }>,
   ): Promise<void> {
@@ -415,13 +445,13 @@ export class WebGamesLibraryDb {
     return {
       packs: {
         fc: {
-          installed: fcRomCount > 0,
+          installed: fcRomCount > 0 && Boolean(packsMeta.fc.romSha256) && Boolean(packsMeta.fc.boxartSha256),
           romCount: fcRomCount,
           boxartCount: fcBoxartCount,
           sha256: packsMeta.fc.romSha256,
         },
         sfc: {
-          installed: sfcRomCount > 0,
+          installed: sfcRomCount > 0 && Boolean(packsMeta.sfc.romSha256) && Boolean(packsMeta.sfc.boxartSha256),
           romCount: sfcRomCount,
           boxartCount: sfcBoxartCount,
           sha256: packsMeta.sfc.romSha256,

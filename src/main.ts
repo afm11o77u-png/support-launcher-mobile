@@ -17,6 +17,7 @@ import { planNotesSync, planPlaybackSync, planShortcutsSync } from "./domain/syn
 import { compareUtc, nowIso } from "./domain/time";
 import { DriveApiError, DriveSession } from "./drive/client";
 import { checkEmulatorOfflineStatus, prepareEmulatorOfflineCache } from "./emulator/offlineCache";
+import { cleanupOpfsPackTemps } from "./emulator/opfsSupport";
 import { WebRomPackInstaller } from "./emulator/packInstaller";
 import { WebEmulatorOverlay } from "./emulator/webEmulatorOverlay";
 import { WebGamesLibraryDb } from "./emulator/webLibraryDb";
@@ -237,7 +238,7 @@ async function installWebRomPack(consoleId: GameConsole): Promise<void> {
   if (!webPackInstaller || !webGamesDb) return;
   if (consoleId === "sfc") {
     const ok = window.confirm(
-      "SFC パックは約 1.15GB あるため、iPhone / iPad の Safari ではブラウザのメモリ制限により導入に失敗する場合があります。\n\n失敗する場合は、ゲームタブ上部の「ROMファイルを追加」から個別の .sfc / .smc / .zip ファイルを追加してください。\n\nこのまま SFC パックの導入を試しますか？",
+      "SFC パックは約 1.15GB あります。Wi-Fi 環境での導入をおすすめします。\n\nこのまま SFC パックの導入を始めますか？",
     );
     if (!ok) return;
   }
@@ -633,6 +634,7 @@ if (isAndroid) {
   showTab("notes");
   installAndroidBridge({ notes, guides, games, showTab, saveNotes });
 } else {
+  void cleanupOpfsPackTemps();
   void refreshWebGamesState();
   void refreshOfflineStatus();
   window.addEventListener("offline", () => {

@@ -23,6 +23,10 @@ export interface BinaryDownloadOptions {
   onProgress?: (loaded: number, total: number) => void;
 }
 
+export interface BinaryChunkDownloadOptions extends BinaryDownloadOptions {
+  onChunk: (chunk: Uint8Array) => void | Promise<void>;
+}
+
 function readonlyScopeErrorMessage(status: number): string {
   return `Google ドライブの読み取り権限が不足しているか、対象ファイルにアクセスできません（HTTP ${status}）。「設定」から「再サインイン」を実行して Google ドライブの読み取り権限を許可してからもう一度お試しください。`;
 }
@@ -173,6 +177,45 @@ export class DriveSession {
     }
     opts.onProgress?.(loaded, total || loaded);
     return combined;
+  }
+
+  async downloadFileChunksById(fileId: string, opts: BinaryChunkDownloadOptions): Promise<number> {
+    const headers = new Headers({ Authorization: `Bearer ${this.token}` });
+    const response = await fetch(downloadUrl(fileId), { headers, signal: opts.signal });
+    if (response.status === 401) {
+      throw new DriveApiError("Google のサインインが切れました。設定からもう一度サインインしてください。", 401);
+    }
+    if (response.status === 403 || response.status === 404) {
+      throw new DriveApiError(readonlyScopeErrorMessage(response.status), response.status);
+    }
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new DriveApiError(`Google Drive API ${response.status}: ${text.slice(0, 240)}`, response.status);
+    }
+
+    const headerLen = Number(response.headers.get("content-length") || 0);
+    const total = headerLen > 0 ? headerLen : Math.max(0, opts.expectedSize ?? 0);
+
+    if (!response.body) {
+      const buf = new Uint8Array(await response.arrayBuffer());
+      await opts.onChunk(buf);
+      opts.onProgress?.(buf.byteLength, total || buf.byteLength);
+      return buf.byteLength;
+    }
+
+    const reader = response.body.getReader();
+    let loaded = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        await opts.onChunk(value);
+        loaded += value.byteLength;
+        opts.onProgress?.(loaded, total);
+      }
+    }
+    opts.onProgress?.(loaded, total || loaded);
+    return loaded;
   }
 }
 

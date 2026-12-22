@@ -7,6 +7,9 @@ import {
   isBoxartFileName,
   type GameConsole,
 } from "../domain/games";
+import { OPFS_PACK_TMP_DIR } from "./opfsSupport";
+import { createOpfsSevenZipFs, openOpfsSyncHandle } from "./opfsSevenZipFs";
+import { buildSevenZipStoreLayout, parseSevenZipSltList } from "./sevenZipList";
 
 export type WorkerExtractKind = "rom-7z" | "boxart-zip" | "manual-zip";
 
@@ -14,12 +17,15 @@ export interface WorkerExtractRequest {
   kind: WorkerExtractKind;
   consoleId?: GameConsole;
   blob: Blob;
+  opfsSessionId?: string;
+  opfsStoreName?: string;
 }
 
 export interface ExtractedFileItem {
   console: GameConsole;
   fileName: string;
-  buffer: ArrayBuffer;
+  buffer?: ArrayBuffer;
+  blob?: Blob;
 }
 
 export type WorkerResponseMessage =
@@ -28,7 +34,9 @@ export type WorkerResponseMessage =
   | { type: "done"; totalExtracted: number }
   | { type: "error"; message: string };
 
-const BATCH_SIZE = 40;
+export type WorkerInboundMessage = WorkerExtractRequest | { type: "batch-ack" };
+
+const BATCH_SIZE = 8;
 
 function post(msg: WorkerResponseMessage, transfer?: Transferable[]): void {
   if (transfer && transfer.length > 0) {
@@ -42,6 +50,20 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   return copy.buffer;
+}
+
+let ackWaiter: (() => void) | null = null;
+
+function waitForBatchAck(): Promise<void> {
+  return new Promise((resolve) => {
+    ackWaiter = resolve;
+  });
+}
+
+async function emitBatch(items: ExtractedFileItem[], totalExtracted: number, transfer?: Transferable[]): Promise<void> {
+  if (!items.length) return;
+  post({ type: "batch", items, totalExtracted }, transfer);
+  await waitForBatchAck();
 }
 
 async function extractZip(
@@ -83,7 +105,7 @@ async function extractZip(
     extracted += 1;
 
     if (batch.length >= BATCH_SIZE) {
-      post({ type: "batch", items: batch, totalExtracted: extracted }, transfers);
+      await emitBatch(batch, extracted, transfers);
       batch = [];
       transfers = [];
       const pct = total > 0 ? Math.round(((i + 1) / total) * 100) : 0;
@@ -97,12 +119,137 @@ async function extractZip(
   }
 
   if (batch.length > 0) {
-    post({ type: "batch", items: batch, totalExtracted: extracted }, transfers);
+    await emitBatch(batch, extracted, transfers);
   }
   post({ type: "done", totalExtracted: extracted });
 }
 
-async function extractSevenZ(blob: Blob, consoleId: GameConsole): Promise<void> {
+function runSevenZip(sevenZip: { callMain(args: string[]): void }, args: string[]): void {
+  try {
+    sevenZip.callMain(args);
+  } catch (error) {
+    const status = error && typeof error === "object" && "status" in error ? Number((error as { status: number }).status) : NaN;
+    if (status === 0) return;
+    throw error;
+  }
+}
+
+async function importRomItems(
+  items: Array<{ fileName: string; blob?: Blob; bytes?: Uint8Array }>,
+  consoleId: GameConsole,
+): Promise<number> {
+  let batch: ExtractedFileItem[] = [];
+  let transfers: Transferable[] = [];
+  let extracted = 0;
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (item.blob && item.blob.size > 0) {
+      batch.push({ console: consoleId, fileName: item.fileName, blob: item.blob });
+      extracted += 1;
+    } else if (item.bytes && item.bytes.byteLength > 0) {
+      const buffer = toArrayBuffer(item.bytes);
+      batch.push({ console: consoleId, fileName: item.fileName, buffer });
+      transfers.push(buffer);
+      extracted += 1;
+    }
+    if (batch.length >= BATCH_SIZE) {
+      await emitBatch(batch, extracted, transfers);
+      batch = [];
+      transfers = [];
+      const pct = Math.round(((i + 1) / items.length) * 100);
+      post({
+        type: "progress",
+        message: `ROM を取り込み中… (${extracted} 本)`,
+        percent: pct,
+        indeterminate: false,
+      });
+    }
+  }
+  if (batch.length > 0) await emitBatch(batch, extracted, transfers);
+  return extracted;
+}
+
+async function extractSevenZFromOpfsStore(
+  blob: Blob,
+  consoleId: GameConsole,
+  sessionId: string,
+  storeName: string,
+): Promise<void> {
+  post({ type: "progress", message: "7z 展開エンジンを準備中…", percent: 0, indeterminate: true });
+  const stderrLines: string[] = [];
+  const stdoutLines: string[] = [];
+  const sevenZip = await SevenZip({
+    locateFile: () => sevenZipWasmUrl,
+    print: (line: string) => {
+      stdoutLines.push(line);
+    },
+    printErr: (line: string) => {
+      if (line && stderrLines.length < 20) stderrLines.push(line);
+    },
+  });
+
+  const inDir = "/in";
+  const outDir = "/out";
+  sevenZip.FS.mkdir(inDir);
+  sevenZip.FS.mkdir(outDir);
+  const archiveName = "pack.7z";
+  sevenZip.FS.mount(sevenZip.WORKERFS, { blobs: [{ name: archiveName, data: blob }] }, inDir);
+
+  post({ type: "progress", message: "7z アーカイブを確認中…", percent: 0, indeterminate: true });
+  stdoutLines.length = 0;
+  runSevenZip(sevenZip, ["l", "-slt", `${inDir}/${archiveName}`]);
+  const listed = parseSevenZipSltList(stdoutLines.join("\n"));
+  if (!listed.length) {
+    throw new Error(stderrLines.length ? `7z 展開に失敗しました: ${stderrLines.join(" / ")}` : "7z アーカイブの内容を読み取れませんでした。");
+  }
+  const layout = buildSevenZipStoreLayout(listed);
+  const store = await openOpfsSyncHandle([OPFS_PACK_TMP_DIR, sessionId], storeName, layout.totalSize);
+  try {
+    const opfsFs = createOpfsSevenZipFs(sevenZip.FS as never, layout, store);
+    sevenZip.FS.mount(opfsFs as never, {}, outDir);
+    post({ type: "progress", message: "7z アーカイブを展開中…", percent: 0, indeterminate: true });
+    runSevenZip(sevenZip, ["x", `${inDir}/${archiveName}`, `-o${outDir}`, "-y"]);
+  } finally {
+    try {
+      store.flush();
+    } catch {
+      /* ignore */
+    }
+    try {
+      store.close();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  let dir = await navigator.storage.getDirectory();
+  for (const part of [OPFS_PACK_TMP_DIR, sessionId]) {
+    dir = await dir.getDirectoryHandle(part);
+  }
+  const storeFile = await (await dir.getFileHandle(storeName)).getFile();
+  const romItems: Array<{ fileName: string; blob: Blob }> = [];
+  for (const slot of layout.slots) {
+    const fileName = baseFileName(slot.path);
+    if (detectConsoleFromFileName(fileName) !== consoleId) continue;
+    if (slot.size <= 0) continue;
+    romItems.push({
+      fileName,
+      blob: storeFile.slice(slot.offset, slot.offset + slot.size),
+    });
+  }
+  if (!romItems.length && stderrLines.length > 0) {
+    throw new Error(`7z 展開に失敗しました: ${stderrLines.join(" / ")}`);
+  }
+  const extracted = await importRomItems(romItems, consoleId);
+  try {
+    await dir.removeEntry(storeName);
+  } catch {
+    /* ignore */
+  }
+  post({ type: "done", totalExtracted: extracted });
+}
+
+async function extractSevenZToMemory(blob: Blob, consoleId: GameConsole): Promise<void> {
   post({ type: "progress", message: "7z 展開エンジンを準備中…", percent: 0, indeterminate: true });
 
   const stderrLines: string[] = [];
@@ -127,7 +274,7 @@ async function extractSevenZ(blob: Blob, consoleId: GameConsole): Promise<void> 
   );
 
   post({ type: "progress", message: "7z アーカイブを展開中…", percent: 0, indeterminate: true });
-  sevenZip.callMain(["x", `${inDir}/${archiveName}`, `-o${outDir}`, "-y"]);
+  runSevenZip(sevenZip, ["x", `${inDir}/${archiveName}`, `-o${outDir}`, "-y"]);
 
   const filePaths: string[] = [];
   const walk = (dir: string): void => {
@@ -152,7 +299,6 @@ async function extractSevenZ(blob: Blob, consoleId: GameConsole): Promise<void> 
   let batch: ExtractedFileItem[] = [];
   let transfers: Transferable[] = [];
   let extracted = 0;
-
   for (let i = 0; i < filePaths.length; i += 1) {
     const full = filePaths[i];
     const fileName = baseFileName(full);
@@ -171,9 +317,8 @@ async function extractSevenZ(blob: Blob, consoleId: GameConsole): Promise<void> 
     } catch {
       /* ignore cleanup error */
     }
-
     if (batch.length >= BATCH_SIZE) {
-      post({ type: "batch", items: batch, totalExtracted: extracted }, transfers);
+      await emitBatch(batch, extracted, transfers);
       batch = [];
       transfers = [];
       const pct = Math.round(((i + 1) / filePaths.length) * 100);
@@ -185,24 +330,50 @@ async function extractSevenZ(blob: Blob, consoleId: GameConsole): Promise<void> 
       });
     }
   }
-
-  if (batch.length > 0) {
-    post({ type: "batch", items: batch, totalExtracted: extracted }, transfers);
-  }
+  if (batch.length > 0) await emitBatch(batch, extracted, transfers);
   post({ type: "done", totalExtracted: extracted });
 }
 
-self.addEventListener("message", (event: MessageEvent<WorkerExtractRequest>) => {
+async function extractSevenZ(
+  blob: Blob,
+  consoleId: GameConsole,
+  opfsSessionId?: string,
+  opfsStoreName?: string,
+): Promise<void> {
+  if (opfsSessionId && opfsStoreName && typeof navigator.storage?.getDirectory === "function") {
+    try {
+      await extractSevenZFromOpfsStore(blob, consoleId, opfsSessionId, opfsStoreName);
+      return;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error ?? "");
+      if (/同期書き込みを利用できません|createSyncAccessHandle|OPFS/i.test(msg)) {
+        await extractSevenZToMemory(blob, consoleId);
+        return;
+      }
+      throw error;
+    }
+  }
+  await extractSevenZToMemory(blob, consoleId);
+}
+
+self.addEventListener("message", (event: MessageEvent<WorkerInboundMessage>) => {
   const req = event.data;
+  if (req && typeof req === "object" && "type" in req && req.type === "batch-ack") {
+    const waiter = ackWaiter;
+    ackWaiter = null;
+    waiter?.();
+    return;
+  }
   void (async () => {
     try {
-      if (req.kind === "rom-7z") {
-        if (!req.consoleId) throw new Error("対象機種が指定されていません。");
-        await extractSevenZ(req.blob, req.consoleId);
-      } else if (req.kind === "boxart-zip") {
-        await extractZip(req.blob, "boxart-zip", req.consoleId);
-      } else if (req.kind === "manual-zip") {
-        await extractZip(req.blob, "manual-zip");
+      const extractReq = req as WorkerExtractRequest;
+      if (extractReq.kind === "rom-7z") {
+        if (!extractReq.consoleId) throw new Error("対象機種が指定されていません。");
+        await extractSevenZ(extractReq.blob, extractReq.consoleId, extractReq.opfsSessionId, extractReq.opfsStoreName);
+      } else if (extractReq.kind === "boxart-zip") {
+        await extractZip(extractReq.blob, "boxart-zip", extractReq.consoleId);
+      } else if (extractReq.kind === "manual-zip") {
+        await extractZip(extractReq.blob, "manual-zip");
       } else {
         throw new Error("未対応の展開形式です。");
       }
