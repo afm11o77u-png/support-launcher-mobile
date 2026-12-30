@@ -20,6 +20,8 @@
 
 #include "unordered_map"
 #include "string"
+#include <functional>
+#include <functional>
 
 #include <jni.h>
 #include "../environment.h"
