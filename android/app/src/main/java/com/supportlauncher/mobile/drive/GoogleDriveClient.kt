@@ -8,6 +8,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URLEncoder
@@ -54,6 +55,38 @@ class GoogleDriveClient(
         downloadFile(fileId)
     }
 
+    suspend fun readSavesIndex(folderName: String): String? = withContext(Dispatchers.IO) {
+        val rootId = rootFolderId(folderName)
+        val savesId = findChildFolderId(rootId, "saves") ?: return@withContext null
+        val fileId = findChildFileId(savesId, "index.json") ?: return@withContext null
+        downloadFile(fileId)
+    }
+
+    suspend fun writeSavesIndex(folderName: String, json: String): Unit = withContext(Dispatchers.IO) {
+        val rootId = rootFolderId(folderName)
+        val savesId = ensureChildFolderId(rootId, "saves")
+        val existingId = findChildFileId(savesId, "index.json")
+        uploadJson(savesId, "index.json", json, existingId)
+    }
+
+    suspend fun downloadSaveBytes(folderName: String, consoleId: String, fileName: String): ByteArray? =
+        withContext(Dispatchers.IO) {
+            val rootId = rootFolderId(folderName)
+            val savesId = findChildFolderId(rootId, "saves") ?: return@withContext null
+            val consoleIdFolder = findChildFolderId(savesId, consoleId) ?: return@withContext null
+            val fileId = findChildFileId(consoleIdFolder, fileName) ?: return@withContext null
+            downloadBytes(fileId)
+        }
+
+    suspend fun uploadSaveBytes(folderName: String, consoleId: String, fileName: String, bytes: ByteArray): Unit =
+        withContext(Dispatchers.IO) {
+            val rootId = rootFolderId(folderName)
+            val savesId = ensureChildFolderId(rootId, "saves")
+            val consoleFolderId = ensureChildFolderId(savesId, consoleId)
+            val existingId = findChildFileId(consoleFolderId, fileName)
+            uploadBytes(consoleFolderId, fileName, "application/octet-stream", bytes, existingId)
+        }
+
     private suspend fun rootFolderId(folderName: String): String {
         if (cachedRootName == folderName && !cachedRootId.isNullOrBlank()) {
             return cachedRootId!!
@@ -84,6 +117,30 @@ class GoogleDriveClient(
         return firstFileId(listFiles(q))
     }
 
+    private suspend fun findChildFolderId(parentId: String, folderName: String): String? {
+        val q = "name = '${escapeQuery(folderName)}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false and '${escapeQuery(parentId)}' in parents"
+        return firstFileId(listFiles(q))
+    }
+
+    private suspend fun ensureChildFolderId(parentId: String, folderName: String): String {
+        findChildFolderId(parentId, folderName)?.let { return it }
+        val meta = JSONObject().apply {
+            put("name", folderName)
+            put("mimeType", "application/vnd.google-apps.folder")
+            put("parents", JSONArray().put(parentId))
+        }.toString()
+        val requestBody = meta.toRequestBody("application/json; charset=UTF-8".toMediaType())
+        val responseText = executeAuthorized(
+            Request.Builder()
+                .url("$FILES_ENDPOINT?fields=id")
+                .post(requestBody),
+        )
+        return runCatching { JSONObject(responseText).optString("id", "").trim() }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+            ?: throw DriveApiException("Google Drive フォルダ「$folderName」の作成に失敗しました。", 500)
+    }
+
     private suspend fun listFiles(query: String): String {
         val url = "$FILES_ENDPOINT?q=${URLEncoder.encode(query, "UTF-8")}&fields=files(id,name)&pageSize=5"
         return executeAuthorized(Request.Builder().url(url).get())
@@ -92,6 +149,26 @@ class GoogleDriveClient(
     private suspend fun downloadFile(fileId: String): String {
         val url = "$FILES_ENDPOINT/${URLEncoder.encode(fileId, "UTF-8")}?alt=media"
         return executeAuthorized(Request.Builder().url(url).get())
+    }
+
+    private suspend fun downloadBytes(fileId: String): ByteArray {
+        val token = tokenProvider()
+        val url = "$FILES_ENDPOINT/${URLEncoder.encode(fileId, "UTF-8")}?alt=media"
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        httpClient.newCall(request).execute().use { response ->
+            if (response.code == 401) {
+                throw DriveApiException("Google のサインインが切れました。設定画面から再サインインしてください。", 401)
+            }
+            if (!response.isSuccessful) {
+                val text = response.body?.string().orEmpty()
+                throw DriveApiException("Google Drive API ${response.code}: ${text.take(240)}", response.code)
+            }
+            return response.body?.bytes() ?: ByteArray(0)
+        }
     }
 
     suspend fun downloadFileTo(
@@ -157,6 +234,45 @@ class GoogleDriveClient(
 
         val mediaType = "multipart/related; boundary=$boundary".toMediaType()
         val requestBody = bodyString.toRequestBody(mediaType)
+        val builder = Request.Builder().url(url)
+        if (existingFileId == null) builder.post(requestBody) else builder.patch(requestBody)
+        executeAuthorized(builder)
+    }
+
+    private suspend fun uploadBytes(
+        folderId: String,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+        existingFileId: String?,
+    ) {
+        val boundary = "slm_${UUID.randomUUID().toString().replace("-", "")}"
+        val meta = JSONObject().apply {
+            put("name", fileName)
+            put("mimeType", mimeType)
+            if (existingFileId == null) {
+                put("parents", JSONArray().put(folderId))
+            }
+        }.toString()
+
+        val payload = ByteArrayOutputStream().apply {
+            write("--$boundary\r\n".toByteArray(Charsets.UTF_8))
+            write("Content-Type: application/json; charset=UTF-8\r\n\r\n".toByteArray(Charsets.UTF_8))
+            write(meta.toByteArray(Charsets.UTF_8))
+            write("\r\n--$boundary\r\n".toByteArray(Charsets.UTF_8))
+            write("Content-Type: $mimeType\r\n\r\n".toByteArray(Charsets.UTF_8))
+            write(bytes)
+            write("\r\n--$boundary--".toByteArray(Charsets.UTF_8))
+        }.toByteArray()
+
+        val url = if (existingFileId == null) {
+            "$UPLOAD_ENDPOINT?uploadType=multipart&fields=id"
+        } else {
+            "$UPLOAD_ENDPOINT/${URLEncoder.encode(existingFileId, "UTF-8")}?uploadType=multipart&fields=id"
+        }
+
+        val mediaType = "multipart/related; boundary=$boundary".toMediaType()
+        val requestBody = payload.toRequestBody(mediaType)
         val builder = Request.Builder().url(url)
         if (existingFileId == null) builder.post(requestBody) else builder.patch(requestBody)
         executeAuthorized(builder)

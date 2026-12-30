@@ -26,11 +26,18 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
+import com.supportlauncher.mobile.data.SecurePrefs
+import com.supportlauncher.mobile.sync.EmulatorSaveSyncLogic
+import com.supportlauncher.mobile.sync.EmulatorSaveSyncManager
+import com.supportlauncher.mobile.sync.SaveSyncTriggerReceiver
 import com.swordfish.libretrodroid.GLRetroView
 import com.swordfish.libretrodroid.GLRetroViewData
 import com.swordfish.libretrodroid.ShaderConfig
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -98,9 +105,31 @@ class EmulatorActivity : AppCompatActivity() {
         sramFile = EmulatorPaths.sramFile(filesDir, console, romFileName)
 
         setupLayout()
-        setupRetroView(coreFile, systemDir)
         applyOrientationLayout(resources.configuration.orientation)
         applyImmersiveSystemBars()
+
+        val securePrefs = SecurePrefs(this)
+        if (securePrefs.isSignedIn() && EmulatorSaveSyncLogic.isSyncableRom(console, romFileName)) {
+            lifecycleScope.launch {
+                withTimeoutOrNull(PRE_LAUNCH_SYNC_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            EmulatorSaveSyncManager.create(
+                                filesDir = filesDir,
+                                prefs = securePrefs,
+                                persistRefreshedToken = false,
+                                timeoutSeconds = 3L,
+                            ).syncBeforeLaunch(console, romFileName, sramFile)
+                        }
+                    }
+                }
+                if (!isFinishing && !isDestroyed) {
+                    setupRetroView(coreFile, systemDir)
+                }
+            }
+        } else {
+            setupRetroView(coreFile, systemDir)
+        }
 
         onBackPressedDispatcher.addCallback(
             this,
@@ -131,8 +160,10 @@ class EmulatorActivity : AppCompatActivity() {
             this.scalePercent = prefs.touchScalePercent
             visibility = if (virtualPadVisible) View.VISIBLE else View.GONE
             onKeyStateChanged = { keyCode, isDown ->
-                val action = if (isDown) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
-                retroView.sendKeyEvent(action, keyCode, port = 0)
+                if (::retroView.isInitialized) {
+                    val action = if (isDown) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+                    retroView.sendKeyEvent(action, keyCode, port = 0)
+                }
             }
         }
 
@@ -271,7 +302,7 @@ class EmulatorActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (GamepadInputMapper.isGamepadKey(event.keyCode, event.source)) {
+        if (::retroView.isInitialized && GamepadInputMapper.isGamepadKey(event.keyCode, event.source)) {
             if (event.repeatCount == 0 && (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)) {
                 onExternalGamepadDetected()
                 val mapped = GamepadInputMapper.mapKeyCode(event.keyCode)
@@ -284,7 +315,7 @@ class EmulatorActivity : AppCompatActivity() {
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if (event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.isFromSource(InputDevice.SOURCE_DPAD)) {
+        if (::retroView.isInitialized && (event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.isFromSource(InputDevice.SOURCE_DPAD))) {
             onExternalGamepadDetected()
             val port = GamepadInputMapper.resolvePort(event.device?.controllerNumber ?: 0)
             val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
@@ -334,10 +365,20 @@ class EmulatorActivity : AppCompatActivity() {
 
     private fun saveSram() {
         if (!::retroView.isInitialized) return
-        runCatching {
+        val saved = runCatching {
             val bytes = retroView.serializeSRAM()
             if (bytes.isNotEmpty()) {
                 writeSramAtomically(sramFile, bytes)
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+        if (saved && EmulatorSaveSyncLogic.isSyncableRom(console, romFileName)) {
+            runCatching {
+                if (SecurePrefs(this).isSignedIn()) {
+                    SaveSyncTriggerReceiver.triggerUpload(this, console, romFileName)
+                }
             }
         }
     }
@@ -584,6 +625,7 @@ class EmulatorActivity : AppCompatActivity() {
     companion object {
         private const val EXTRA_CONSOLE = "console"
         private const val EXTRA_ROM_FILE_NAME = "rom_file_name"
+        private const val PRE_LAUNCH_SYNC_TIMEOUT_MS = 3_500L
 
         fun createIntent(context: Context, console: EmulatorConsole, romFileName: String): Intent {
             return Intent(context, EmulatorActivity::class.java).apply {

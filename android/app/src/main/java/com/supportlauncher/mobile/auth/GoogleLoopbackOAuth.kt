@@ -76,7 +76,7 @@ class GoogleLoopbackOAuth(
         )
     }
 
-    suspend fun getValidAccessToken(): String = withContext(Dispatchers.IO) {
+    suspend fun getValidAccessToken(persistRefreshedToken: Boolean = true): String = withContext(Dispatchers.IO) {
         val current = prefs.accessToken
         if (!current.isNullOrBlank() && prefs.tokenExpiresAtMs > System.currentTimeMillis() + 60_000L) {
             return@withContext current
@@ -88,7 +88,7 @@ class GoogleLoopbackOAuth(
         if (clientId.isBlank() || clientSecret.isBlank()) {
             throw OAuthException("OAuth クライアント ID / シークレットが未設定です。")
         }
-        refreshAccessToken(clientId, clientSecret, refresh)
+        refreshAccessToken(clientId, clientSecret, refresh, persistRefreshedToken)
     }
 
     private fun waitForAuthCode(serverSocket: ServerSocket, expectedState: String): String =
@@ -122,26 +122,33 @@ class GoogleLoopbackOAuth(
         prefs.tokenExpiresAtMs = System.currentTimeMillis() + expiresIn * 1000L
     }
 
-    private fun refreshAccessToken(clientId: String, clientSecret: String, refreshToken: String): String {
+    private fun refreshAccessToken(
+        clientId: String,
+        clientSecret: String,
+        refreshToken: String,
+        persistRefreshedToken: Boolean = true,
+    ): String {
         val body = FormBody.Builder()
             .add("client_id", clientId)
             .add("client_secret", clientSecret)
             .add("refresh_token", refreshToken)
             .add("grant_type", "refresh_token")
             .build()
-        val responseObj = executeTokenRequest(body)
+        val responseObj = executeTokenRequest(body, clearOnInvalidGrant = persistRefreshedToken)
         val access = responseObj.optString("access_token", "")
         if (access.isBlank()) {
-            prefs.clearTokens()
+            if (persistRefreshedToken) prefs.clearTokens()
             throw OAuthException("トークンの更新に失敗しました。設定画面から再サインインしてください。")
         }
-        val expiresIn = responseObj.optLong("expires_in", 3600L)
-        prefs.accessToken = access
-        prefs.tokenExpiresAtMs = System.currentTimeMillis() + expiresIn * 1000L
+        if (persistRefreshedToken) {
+            val expiresIn = responseObj.optLong("expires_in", 3600L)
+            prefs.accessToken = access
+            prefs.tokenExpiresAtMs = System.currentTimeMillis() + expiresIn * 1000L
+        }
         return access
     }
 
-    private fun executeTokenRequest(formBody: FormBody): JSONObject {
+    private fun executeTokenRequest(formBody: FormBody, clearOnInvalidGrant: Boolean = true): JSONObject {
         val request = Request.Builder()
             .url("https://oauth2.googleapis.com/token")
             .post(formBody)
@@ -151,7 +158,7 @@ class GoogleLoopbackOAuth(
             val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
             if (!response.isSuccessful) {
                 val msg = json.optString("error_description").ifBlank { json.optString("error", "HTTP ${response.code}") }
-                if (json.optString("error") == "invalid_grant") {
+                if (clearOnInvalidGrant && json.optString("error") == "invalid_grant") {
                     prefs.clearTokens()
                 }
                 throw OAuthException("Google 認証エラー: $msg")

@@ -40,6 +40,7 @@ object EmulatorPaths {
     private const val ROMS_DIR = "roms"
     private const val BOXARTS_DIR = "boxarts"
     private const val SAVES_DIR = "saves"
+    private const val SAVE_SYNC_BACKUP_DIR = "save_sync_backup"
     private const val STATES_DIR = "states"
     private const val SYSTEM_DIR = "system"
     private const val TMP_DIR = "tmp"
@@ -57,6 +58,9 @@ object EmulatorPaths {
 
     fun savesDir(filesDir: File, console: EmulatorConsole): File =
         File(File(rootDir(filesDir), SAVES_DIR), console.id)
+
+    fun saveSyncBackupDir(filesDir: File): File =
+        File(rootDir(filesDir), SAVE_SYNC_BACKUP_DIR)
 
     fun statesDir(filesDir: File, console: EmulatorConsole): File =
         File(File(rootDir(filesDir), STATES_DIR), console.id)
