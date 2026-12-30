@@ -1,6 +1,7 @@
 package com.supportlauncher.mobile.emulator
 
 import android.content.Context
+import android.graphics.PixelFormat
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -12,6 +13,8 @@ class Mesen2SurfaceView(context: Context) : SurfaceView(context), SurfaceHolder.
     private var hasRomLoaded = false
 
     init {
+        setZOrderMediaOverlay(true)
+        holder.setFormat(PixelFormat.RGBA_8888)
         holder.addCallback(this)
     }
 

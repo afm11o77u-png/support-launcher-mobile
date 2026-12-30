@@ -180,7 +180,7 @@ class EmulatorActivity : AppCompatActivity() {
             setBackgroundColor(Color.BLACK)
         }
         retroHost = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(if (useMesen2) Color.TRANSPARENT else Color.BLACK)
             setOnClickListener {
                 if (!virtualPadVisible) {
                     showEmulatorMenu()
