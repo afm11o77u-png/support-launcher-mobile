@@ -17,3 +17,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "SupportLauncherMobile"
 include(":app")
+include(":libretrodroid")

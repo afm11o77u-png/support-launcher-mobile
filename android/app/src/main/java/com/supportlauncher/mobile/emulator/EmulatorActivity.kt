@@ -68,6 +68,7 @@ class EmulatorActivity : AppCompatActivity() {
 
     private var useMesen2 = false
     private var mesenShowFps = false
+    private var sfcRunAheadFrames = EmulatorPrefs.RUN_AHEAD_OFF
     private var currentSpeed = 1
     private var virtualPadVisible = true
     private var externalGamepadDetected = false
@@ -113,6 +114,13 @@ class EmulatorActivity : AppCompatActivity() {
         )
         useMesen2 = console == EmulatorConsole.FC && requestedFcEngine == EmulatorPrefs.ENGINE_MESEN2
         mesenShowFps = intent.getBooleanExtra(EXTRA_MESEN_SHOW_FPS, prefs.mesenShowFps)
+        sfcRunAheadFrames = if (console == EmulatorConsole.SFC) {
+            EmulatorPrefs.normalizeSfcRunAheadFrames(
+                intent.getIntExtra(EXTRA_SFC_RUN_AHEAD_FRAMES, prefs.sfcRunAheadFrames),
+            ).also { prefs.sfcRunAheadFrames = it }
+        } else {
+            EmulatorPrefs.RUN_AHEAD_OFF
+        }
         virtualPadVisible = prefs.virtualControllerEnabled
         EmulatorPaths.savesDir(filesDir, console).mkdirs()
         EmulatorPaths.statesDir(filesDir, console).mkdirs()
@@ -315,6 +323,7 @@ class EmulatorActivity : AppCompatActivity() {
             shader = shaderFromMode(prefs.shaderMode)
             preferLowLatencyAudio = true
             rumbleEventsEnabled = true
+            runAheadFrames = if (console == EmulatorConsole.SFC) sfcRunAheadFrames else EmulatorPrefs.RUN_AHEAD_OFF
         }
 
         retroView = GLRetroView(this, data)
@@ -331,6 +340,23 @@ class EmulatorActivity : AppCompatActivity() {
                     "エミュレーターエラー (code=$errorCode)",
                     Toast.LENGTH_LONG,
                 ).show()
+            }
+        }
+
+        if (console == EmulatorConsole.SFC) {
+            lifecycleScope.launch {
+                retroView.getRunAheadAutoAdjustedEvents().collectLatest { newFrames ->
+                    val normalized = EmulatorPrefs.normalizeSfcRunAheadFrames(newFrames)
+                    sfcRunAheadFrames = normalized
+                    prefs.sfcRunAheadFrames = normalized
+                    publishRunAheadResult()
+                    val msg = if (normalized == EmulatorPrefs.RUN_AHEAD_OFF) {
+                        "負荷が高いためランアヘッドをオフにしました"
+                    } else {
+                        "負荷が高いためランアヘッドを${normalized}フレームに下げました"
+                    }
+                    Toast.makeText(this@EmulatorActivity, msg, Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -540,7 +566,7 @@ class EmulatorActivity : AppCompatActivity() {
             return
         }
 
-        val items = arrayOf(
+        val itemsList = mutableListOf(
             "クイックセーブ (スロット選択)",
             "クイックロード (スロット選択)",
             "早送り切替 (現在: ${currentSpeed}x)",
@@ -549,13 +575,19 @@ class EmulatorActivity : AppCompatActivity() {
             "タッチキーの大きさ (${prefs.touchScalePercent}%)",
             "仮想パッド透過度 (${prefs.touchOpacityPercent}%)",
             "画面フィルタ切替 (現在: ${shaderLabel(prefs.shaderMode)})",
-            "本体リセット",
-            "セーブしてゲーム終了",
         )
+        if (console == EmulatorConsole.SFC) {
+            itemsList.add("ランアヘッド (現在: ${EmulatorPrefs.runAheadLabel(sfcRunAheadFrames)})")
+        }
+        itemsList.add("本体リセット")
+        itemsList.add("セーブしてゲーム終了")
+
+        val resetIndex = if (console == EmulatorConsole.SFC) 9 else 8
+        val exitIndex = if (console == EmulatorConsole.SFC) 10 else 9
 
         AlertDialog.Builder(this)
             .setTitle(title)
-            .setItems(items) { _, which ->
+            .setItems(itemsList.toTypedArray()) { _, which ->
                 when (which) {
                     0 -> showStateSlotDialog(isSave = true)
                     1 -> showStateSlotDialog(isSave = false)
@@ -569,11 +601,21 @@ class EmulatorActivity : AppCompatActivity() {
                     5 -> showTouchScaleDialog()
                     6 -> showOpacityDialog()
                     7 -> showShaderDialog()
-                    8 -> {
+                    8 -> if (console == EmulatorConsole.SFC) {
+                        showRunAheadDialog()
+                    } else {
                         retroView.reset()
                         Toast.makeText(this, "リセットしました", Toast.LENGTH_SHORT).show()
                     }
-                    9 -> {
+                    9 -> if (console == EmulatorConsole.SFC) {
+                        retroView.reset()
+                        Toast.makeText(this, "リセットしました", Toast.LENGTH_SHORT).show()
+                    } else {
+                        saveSram()
+                        isExiting = true
+                        finish()
+                    }
+                    10 -> {
                         saveSram()
                         isExiting = true
                         finish()
@@ -761,6 +803,38 @@ class EmulatorActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showRunAheadDialog() {
+        val options = listOf(
+            EmulatorPrefs.RUN_AHEAD_OFF,
+            EmulatorPrefs.RUN_AHEAD_1_FRAME,
+            EmulatorPrefs.RUN_AHEAD_2_FRAMES,
+        )
+        val labels = options.map { EmulatorPrefs.runAheadLabel(it) }.toTypedArray()
+        val currentIdx = options.indexOf(sfcRunAheadFrames).coerceAtLeast(0)
+
+        AlertDialog.Builder(this)
+            .setTitle("ランアヘッド（入力遅延軽減）")
+            .setSingleChoiceItems(labels, currentIdx) { dialog, idx ->
+                val selected = options[idx]
+                sfcRunAheadFrames = selected
+                prefs.sfcRunAheadFrames = selected
+                retroView.runAheadFrames = selected
+                publishRunAheadResult()
+                dialog.dismiss()
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun publishRunAheadResult() {
+        if (console == EmulatorConsole.SFC) {
+            setResult(
+                RESULT_OK,
+                Intent().putExtra(EXTRA_RESULT_SFC_RUN_AHEAD_FRAMES, sfcRunAheadFrames),
+            )
+        }
+    }
+
     private fun shaderFromMode(mode: String): ShaderConfig = when (mode) {
         EmulatorPrefs.SHADER_DEFAULT -> ShaderConfig.Default
         EmulatorPrefs.SHADER_CRT -> ShaderConfig.CRT
@@ -780,6 +854,8 @@ class EmulatorActivity : AppCompatActivity() {
         private const val EXTRA_ROM_FILE_NAME = "rom_file_name"
         private const val EXTRA_FC_EMULATOR_ENGINE = "fc_emulator_engine"
         private const val EXTRA_MESEN_SHOW_FPS = "mesen_show_fps"
+        private const val EXTRA_SFC_RUN_AHEAD_FRAMES = "sfc_run_ahead_frames"
+        const val EXTRA_RESULT_SFC_RUN_AHEAD_FRAMES = "result_sfc_run_ahead_frames"
         private const val PRE_LAUNCH_SYNC_TIMEOUT_MS = 3_500L
 
         fun createIntent(
@@ -788,12 +864,17 @@ class EmulatorActivity : AppCompatActivity() {
             romFileName: String,
             fcEmulatorEngine: String = EmulatorPrefs.ENGINE_FCEUMM,
             mesenShowFps: Boolean = true,
+            sfcRunAheadFrames: Int = EmulatorPrefs.RUN_AHEAD_OFF,
         ): Intent {
             return Intent(context, EmulatorActivity::class.java).apply {
                 putExtra(EXTRA_CONSOLE, console.id)
                 putExtra(EXTRA_ROM_FILE_NAME, romFileName)
                 putExtra(EXTRA_FC_EMULATOR_ENGINE, EmulatorPrefs.normalizeFcEmulatorEngine(fcEmulatorEngine))
                 putExtra(EXTRA_MESEN_SHOW_FPS, mesenShowFps)
+                putExtra(
+                    EXTRA_SFC_RUN_AHEAD_FRAMES,
+                    EmulatorPrefs.normalizeSfcRunAheadFrames(sfcRunAheadFrames),
+                )
             }
         }
 

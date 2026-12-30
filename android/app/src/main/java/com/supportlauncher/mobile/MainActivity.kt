@@ -99,7 +99,17 @@ class MainActivity : AppCompatActivity() {
 
     private val emulatorLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
-    ) {
+    ) { result ->
+        val data = result.data
+        if (data != null && data.hasExtra(EmulatorActivity.EXTRA_RESULT_SFC_RUN_AHEAD_FRAMES)) {
+            val updated = EmulatorPrefs.normalizeSfcRunAheadFrames(
+                data.getIntExtra(EmulatorActivity.EXTRA_RESULT_SFC_RUN_AHEAD_FRAMES, emulatorPrefs.sfcRunAheadFrames),
+            )
+            if (emulatorPrefs.sfcRunAheadFrames != updated) {
+                emulatorPrefs.sfcRunAheadFrames = updated
+            }
+            refreshSettingsUi()
+        }
         pushGamesStateToWebView()
     }
 
@@ -608,6 +618,17 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.rgSfcRunAhead.setOnCheckedChangeListener { _, checkedId ->
+            val frames = when (checkedId) {
+                R.id.rbSfcRunAhead1 -> EmulatorPrefs.RUN_AHEAD_1_FRAME
+                R.id.rbSfcRunAhead2 -> EmulatorPrefs.RUN_AHEAD_2_FRAMES
+                else -> EmulatorPrefs.RUN_AHEAD_OFF
+            }
+            if (emulatorPrefs.sfcRunAheadFrames != frames) {
+                emulatorPrefs.sfcRunAheadFrames = frames
+            }
+        }
+
         binding.btnSaveSettings.setOnClickListener {
             saveSettingsFromUi()
             Toast.makeText(this, "設定を保存しました", Toast.LENGTH_SHORT).show()
@@ -1011,6 +1032,14 @@ class MainActivity : AppCompatActivity() {
         val showFps = emulatorPrefs.mesenShowFps
         if (binding.switchMesenShowFps.isChecked != showFps) {
             binding.switchMesenShowFps.isChecked = showFps
+        }
+        val targetRunAheadId = when (emulatorPrefs.sfcRunAheadFrames) {
+            EmulatorPrefs.RUN_AHEAD_1_FRAME -> R.id.rbSfcRunAhead1
+            EmulatorPrefs.RUN_AHEAD_2_FRAMES -> R.id.rbSfcRunAhead2
+            else -> R.id.rbSfcRunAheadOff
+        }
+        if (binding.rgSfcRunAhead.checkedRadioButtonId != targetRunAheadId) {
+            binding.rgSfcRunAhead.check(targetRunAheadId)
         }
     }
 
@@ -1446,6 +1475,7 @@ class MainActivity : AppCompatActivity() {
                         romFileName = fileName,
                         fcEmulatorEngine = emulatorPrefs.fcEmulatorEngine,
                         mesenShowFps = emulatorPrefs.mesenShowFps,
+                        sfcRunAheadFrames = emulatorPrefs.sfcRunAheadFrames,
                     ),
                 )
             }

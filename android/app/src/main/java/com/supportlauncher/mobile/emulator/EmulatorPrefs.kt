@@ -161,6 +161,12 @@ class EmulatorPrefs(context: Context) {
             prefs.edit().putBoolean(KEY_MESEN_SHOW_FPS, value).commit()
         }
 
+    var sfcRunAheadFrames: Int
+        get() = normalizeSfcRunAheadFrames(prefs.getInt(KEY_SFC_RUN_AHEAD_FRAMES, RUN_AHEAD_OFF))
+        set(value) {
+            prefs.edit().putInt(KEY_SFC_RUN_AHEAD_FRAMES, normalizeSfcRunAheadFrames(value)).commit()
+        }
+
     private fun readRuntimeString(key: String, default: String): String {
         if (runtimePrefs.contains(key)) {
             return runtimePrefs.getString(key, default) ?: default
@@ -195,7 +201,21 @@ class EmulatorPrefs(context: Context) {
         private const val KEY_VIRTUAL_PAD = "virtual_pad_enabled"
         private const val KEY_FC_EMULATOR_ENGINE = "fc_emulator_engine"
         private const val KEY_MESEN_SHOW_FPS = "mesen_show_fps"
+        private const val KEY_SFC_RUN_AHEAD_FRAMES = "sfc_run_ahead_frames"
         private const val MAX_RECENT_ENTRIES = 60
+
+        const val RUN_AHEAD_OFF = 0
+        const val RUN_AHEAD_1_FRAME = 1
+        const val RUN_AHEAD_2_FRAMES = 2
+
+        fun normalizeSfcRunAheadFrames(frames: Int): Int =
+            frames.coerceIn(RUN_AHEAD_OFF, RUN_AHEAD_2_FRAMES)
+
+        fun runAheadLabel(frames: Int): String = when (normalizeSfcRunAheadFrames(frames)) {
+            RUN_AHEAD_1_FRAME -> "1フレーム"
+            RUN_AHEAD_2_FRAMES -> "2フレーム"
+            else -> "オフ"
+        }
 
         const val ENGINE_FCEUMM = "fceumm"
         const val ENGINE_MESEN2 = "mesen2"
