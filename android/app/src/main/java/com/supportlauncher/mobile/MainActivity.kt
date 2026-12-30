@@ -591,6 +591,23 @@ class MainActivity : AppCompatActivity() {
             updatePictureInPictureParams()
         }
 
+        binding.rgFcEmulatorEngine.setOnCheckedChangeListener { _, checkedId ->
+            val engine = if (checkedId == R.id.rbFcMesen2) {
+                EmulatorPrefs.ENGINE_MESEN2
+            } else {
+                EmulatorPrefs.ENGINE_FCEUMM
+            }
+            if (emulatorPrefs.fcEmulatorEngine != engine) {
+                emulatorPrefs.fcEmulatorEngine = engine
+            }
+        }
+
+        binding.switchMesenShowFps.setOnCheckedChangeListener { _, isChecked ->
+            if (emulatorPrefs.mesenShowFps != isChecked) {
+                emulatorPrefs.mesenShowFps = isChecked
+            }
+        }
+
         binding.btnSaveSettings.setOnClickListener {
             saveSettingsFromUi()
             Toast.makeText(this, "設定を保存しました", Toast.LENGTH_SHORT).show()
@@ -985,6 +1002,15 @@ class MainActivity : AppCompatActivity() {
         val pipEnabled = prefs.pipEnabled
         if (binding.switchPip.isChecked != pipEnabled) {
             binding.switchPip.isChecked = pipEnabled
+        }
+        val useMesen2 = emulatorPrefs.fcEmulatorEngine == EmulatorPrefs.ENGINE_MESEN2
+        val targetEngineId = if (useMesen2) R.id.rbFcMesen2 else R.id.rbFcFceumm
+        if (binding.rgFcEmulatorEngine.checkedRadioButtonId != targetEngineId) {
+            binding.rgFcEmulatorEngine.check(targetEngineId)
+        }
+        val showFps = emulatorPrefs.mesenShowFps
+        if (binding.switchMesenShowFps.isChecked != showFps) {
+            binding.switchMesenShowFps.isChecked = showFps
         }
     }
 
@@ -1413,7 +1439,15 @@ class MainActivity : AppCompatActivity() {
             }
             emulatorPrefs.markPlayed(console, fileName)
             runOnUiThread {
-                emulatorLauncher.launch(EmulatorActivity.createIntent(this@MainActivity, console, fileName))
+                emulatorLauncher.launch(
+                    EmulatorActivity.createIntent(
+                        context = this@MainActivity,
+                        console = console,
+                        romFileName = fileName,
+                        fcEmulatorEngine = emulatorPrefs.fcEmulatorEngine,
+                        mesenShowFps = emulatorPrefs.mesenShowFps,
+                    ),
+                )
             }
         }
     }

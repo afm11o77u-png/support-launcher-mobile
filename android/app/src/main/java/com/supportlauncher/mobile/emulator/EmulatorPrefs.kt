@@ -149,6 +149,18 @@ class EmulatorPrefs(context: Context) {
             runtimePrefs.edit().putBoolean(KEY_VIRTUAL_PAD, value).commit()
         }
 
+    var fcEmulatorEngine: String
+        get() = normalizeFcEmulatorEngine(prefs.getString(KEY_FC_EMULATOR_ENGINE, ENGINE_FCEUMM))
+        set(value) {
+            prefs.edit().putString(KEY_FC_EMULATOR_ENGINE, normalizeFcEmulatorEngine(value)).commit()
+        }
+
+    var mesenShowFps: Boolean
+        get() = prefs.getBoolean(KEY_MESEN_SHOW_FPS, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_MESEN_SHOW_FPS, value).commit()
+        }
+
     private fun readRuntimeString(key: String, default: String): String {
         if (runtimePrefs.contains(key)) {
             return runtimePrefs.getString(key, default) ?: default
@@ -181,7 +193,17 @@ class EmulatorPrefs(context: Context) {
         private const val KEY_DPAD_MODE = "dpad_mode"
         private const val KEY_TOUCH_SCALE = "touch_scale_percent"
         private const val KEY_VIRTUAL_PAD = "virtual_pad_enabled"
+        private const val KEY_FC_EMULATOR_ENGINE = "fc_emulator_engine"
+        private const val KEY_MESEN_SHOW_FPS = "mesen_show_fps"
         private const val MAX_RECENT_ENTRIES = 60
+
+        const val ENGINE_FCEUMM = "fceumm"
+        const val ENGINE_MESEN2 = "mesen2"
+
+        fun normalizeFcEmulatorEngine(engine: String?): String = when (engine?.trim()?.lowercase()) {
+            ENGINE_MESEN2 -> ENGINE_MESEN2
+            else -> ENGINE_FCEUMM
+        }
 
         const val SHADER_SHARP = "sharp"
         const val SHADER_DEFAULT = "default"

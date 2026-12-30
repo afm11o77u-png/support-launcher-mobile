@@ -5,6 +5,8 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.view.Gravity
 import android.view.InputDevice
@@ -57,16 +59,31 @@ class EmulatorActivity : AppCompatActivity() {
     private lateinit var rootLayout: FrameLayout
     private lateinit var retroHost: FrameLayout
     private lateinit var retroView: GLRetroView
+    private var mesenSurfaceView: Mesen2SurfaceView? = null
+    private var tvFpsOverlay: TextView? = null
     private lateinit var virtualController: VirtualControllerView
     private lateinit var topControls: LinearLayout
     private lateinit var btnSpeed: MaterialButton
     private lateinit var btnMenu: MaterialButton
 
+    private var useMesen2 = false
+    private var mesenShowFps = false
     private var currentSpeed = 1
     private var virtualPadVisible = true
     private var externalGamepadDetected = false
     private var activeAxisDpadKeys = emptySet<Int>()
+    private var activeHatDpadKeys = emptySet<Int>()
     private var isExiting = false
+    private val fpsHandler = Handler(Looper.getMainLooper())
+    private val fpsUpdateRunnable = object : Runnable {
+        override fun run() {
+            if (!isFinishing && !isDestroyed && useMesen2 && mesenShowFps) {
+                val fps = Mesen2Native.nativeGetActualFps()
+                tvFpsOverlay?.text = String.format(Locale.US, "%.1f fps", fps)
+                fpsHandler.postDelayed(this, 500L)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,14 +107,12 @@ class EmulatorActivity : AppCompatActivity() {
             return
         }
 
-        val coreFile = File(applicationInfo.nativeLibraryDir, console.coreSoName)
-        if (!coreFile.isFile) {
-            Toast.makeText(this, "エミュレーターコア (${console.coreSoName}) が見つかりません。", Toast.LENGTH_LONG).show()
-            finish()
-            return
-        }
-
         prefs = EmulatorPrefs(this)
+        val requestedFcEngine = EmulatorPrefs.normalizeFcEmulatorEngine(
+            intent.getStringExtra(EXTRA_FC_EMULATOR_ENGINE) ?: prefs.fcEmulatorEngine,
+        )
+        useMesen2 = console == EmulatorConsole.FC && requestedFcEngine == EmulatorPrefs.ENGINE_MESEN2
+        mesenShowFps = intent.getBooleanExtra(EXTRA_MESEN_SHOW_FPS, prefs.mesenShowFps)
         virtualPadVisible = prefs.virtualControllerEnabled
         EmulatorPaths.savesDir(filesDir, console).mkdirs()
         EmulatorPaths.statesDir(filesDir, console).mkdirs()
@@ -108,27 +123,38 @@ class EmulatorActivity : AppCompatActivity() {
         applyOrientationLayout(resources.configuration.orientation)
         applyImmersiveSystemBars()
 
-        val securePrefs = SecurePrefs(this)
-        if (securePrefs.isSignedIn() && EmulatorSaveSyncLogic.isSyncableRom(console, romFileName)) {
-            lifecycleScope.launch {
-                withTimeoutOrNull(PRE_LAUNCH_SYNC_TIMEOUT_MS) {
-                    withContext(Dispatchers.IO) {
-                        runCatching {
-                            EmulatorSaveSyncManager.create(
-                                filesDir = filesDir,
-                                prefs = securePrefs,
-                                persistRefreshedToken = false,
-                                timeoutSeconds = 3L,
-                            ).syncBeforeLaunch(console, romFileName, sramFile)
+        if (useMesen2) {
+            setupMesen2View()
+        } else {
+            val coreFile = File(applicationInfo.nativeLibraryDir, console.coreSoName)
+            if (!coreFile.isFile) {
+                Toast.makeText(this, "エミュレーターコア (${console.coreSoName}) が見つかりません。", Toast.LENGTH_LONG).show()
+                finish()
+                return
+            }
+
+            val securePrefs = SecurePrefs(this)
+            if (securePrefs.isSignedIn() && EmulatorSaveSyncLogic.isSyncableRom(console, romFileName)) {
+                lifecycleScope.launch {
+                    withTimeoutOrNull(PRE_LAUNCH_SYNC_TIMEOUT_MS) {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                EmulatorSaveSyncManager.create(
+                                    filesDir = filesDir,
+                                    prefs = securePrefs,
+                                    persistRefreshedToken = false,
+                                    timeoutSeconds = 3L,
+                                ).syncBeforeLaunch(console, romFileName, sramFile)
+                            }
                         }
                     }
+                    if (!isFinishing && !isDestroyed) {
+                        setupRetroView(coreFile, systemDir)
+                    }
                 }
-                if (!isFinishing && !isDestroyed) {
-                    setupRetroView(coreFile, systemDir)
-                }
+            } else {
+                setupRetroView(coreFile, systemDir)
             }
-        } else {
-            setupRetroView(coreFile, systemDir)
         }
 
         onBackPressedDispatcher.addCallback(
@@ -160,10 +186,7 @@ class EmulatorActivity : AppCompatActivity() {
             this.scalePercent = prefs.touchScalePercent
             visibility = if (virtualPadVisible) View.VISIBLE else View.GONE
             onKeyStateChanged = { keyCode, isDown ->
-                if (::retroView.isInitialized) {
-                    val action = if (isDown) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
-                    retroView.sendKeyEvent(action, keyCode, port = 0)
-                }
+                sendEmulatorKeyEvent(keyCode, isDown, port = 0)
             }
         }
 
@@ -219,7 +242,67 @@ class EmulatorActivity : AppCompatActivity() {
             ),
         )
 
+        if (useMesen2 && mesenShowFps) {
+            tvFpsOverlay = TextView(this).apply {
+                text = "0.0 fps"
+                textSize = 12f
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.argb(160, 0, 0, 0))
+                val padH = (8 * density).toInt()
+                val padV = (4 * density).toInt()
+                setPadding(padH, padV, padH, padV)
+            }
+            val fpsLp = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START,
+            ).apply {
+                topMargin = (8 * density).toInt()
+                marginStart = (8 * density).toInt()
+            }
+            rootLayout.addView(tvFpsOverlay, fpsLp)
+        }
+
         setContentView(rootLayout)
+    }
+
+    private fun setupMesen2View() {
+        runCatching {
+            Mesen2Native.ensureLoaded()
+            val mesenHomeDir = File(EmulatorPaths.rootDir(filesDir), "mesen2_home").apply { mkdirs() }
+            val mesenSaveDir = EmulatorPaths.savesDir(filesDir, console).apply { mkdirs() }
+            check(Mesen2Native.nativeInit(mesenHomeDir.absolutePath, mesenSaveDir.absolutePath)) {
+                "Mesen2 初期化に失敗しました"
+            }
+
+            val surfaceView = Mesen2SurfaceView(this)
+            mesenSurfaceView = surfaceView
+            lifecycle.addObserver(surfaceView)
+            retroHost.addView(
+                surfaceView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER,
+                ),
+            )
+
+            check(Mesen2Native.nativeLoadRom(romFile.absolutePath)) {
+                "ROM の読み込みに失敗しました"
+            }
+            surfaceView.markRomLoaded()
+            if (mesenShowFps) {
+                fpsHandler.removeCallbacks(fpsUpdateRunnable)
+                fpsHandler.post(fpsUpdateRunnable)
+            }
+        }.onFailure { err ->
+            Toast.makeText(
+                this,
+                "Mesen2 起動エラー: ${err.message ?: "不明なエラー"}",
+                Toast.LENGTH_LONG,
+            ).show()
+            finish()
+        }
     }
 
     private fun setupRetroView(coreFile: File, systemDir: File) {
@@ -290,24 +373,44 @@ class EmulatorActivity : AppCompatActivity() {
 
     override fun onPause() {
         virtualController.releaseAll()
-        if (!isExiting) {
+        if (!useMesen2 && !isExiting) {
             saveSram()
         }
         super.onPause()
     }
 
     override fun onDestroy() {
+        fpsHandler.removeCallbacks(fpsUpdateRunnable)
+        if (useMesen2) {
+            runCatching { Mesen2Native.nativeStop() }
+        }
         super.onDestroy()
         Process.killProcess(Process.myPid())
     }
 
+    private fun isEmulatorReady(): Boolean = if (useMesen2) {
+        mesenSurfaceView != null
+    } else {
+        ::retroView.isInitialized
+    }
+
+    private fun sendEmulatorKeyEvent(keyCode: Int, isDown: Boolean, port: Int) {
+        if (useMesen2) {
+            val btnIndex = Mesen2InputMapper.toMesenButtonIndex(keyCode) ?: return
+            Mesen2Native.nativeSetKeyState(port, btnIndex, isDown)
+        } else if (::retroView.isInitialized) {
+            val action = if (isDown) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+            retroView.sendKeyEvent(action, keyCode, port = port)
+        }
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (::retroView.isInitialized && GamepadInputMapper.isGamepadKey(event.keyCode, event.source)) {
+        if (isEmulatorReady() && GamepadInputMapper.isGamepadKey(event.keyCode, event.source)) {
             if (event.repeatCount == 0 && (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)) {
                 onExternalGamepadDetected()
                 val mapped = GamepadInputMapper.mapKeyCode(event.keyCode)
                 val port = GamepadInputMapper.resolvePort(event.device?.controllerNumber ?: 0)
-                retroView.sendKeyEvent(event.action, mapped, port)
+                sendEmulatorKeyEvent(mapped, event.action == KeyEvent.ACTION_DOWN, port)
             }
             return true
         }
@@ -315,7 +418,7 @@ class EmulatorActivity : AppCompatActivity() {
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if (::retroView.isInitialized && (event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.isFromSource(InputDevice.SOURCE_DPAD))) {
+        if (isEmulatorReady() && (event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.isFromSource(InputDevice.SOURCE_DPAD))) {
             onExternalGamepadDetected()
             val port = GamepadInputMapper.resolvePort(event.device?.controllerNumber ?: 0)
             val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
@@ -323,15 +426,22 @@ class EmulatorActivity : AppCompatActivity() {
             val axisX = event.getAxisValue(MotionEvent.AXIS_X)
             val axisY = event.getAxisValue(MotionEvent.AXIS_Y)
 
-            retroView.sendMotionEvent(GLRetroView.MOTION_SOURCE_DPAD, hatX, hatY, port)
-            retroView.sendMotionEvent(GLRetroView.MOTION_SOURCE_ANALOG_LEFT, axisX, axisY, port)
+            if (useMesen2) {
+                val nextHat = GamepadInputMapper.dpadKeysFromAxes(hatX, hatY)
+                for (k in activeHatDpadKeys - nextHat) sendEmulatorKeyEvent(k, false, port)
+                for (k in nextHat - activeHatDpadKeys) sendEmulatorKeyEvent(k, true, port)
+                activeHatDpadKeys = nextHat
+            } else {
+                retroView.sendMotionEvent(GLRetroView.MOTION_SOURCE_DPAD, hatX, hatY, port)
+                retroView.sendMotionEvent(GLRetroView.MOTION_SOURCE_ANALOG_LEFT, axisX, axisY, port)
+            }
 
             val nextDpad = GamepadInputMapper.dpadKeysFromAxes(axisX, axisY)
             val released = activeAxisDpadKeys - nextDpad
             val pressed = nextDpad - activeAxisDpadKeys
             activeAxisDpadKeys = nextDpad
-            for (k in released) retroView.sendKeyEvent(KeyEvent.ACTION_UP, k, port)
-            for (k in pressed) retroView.sendKeyEvent(KeyEvent.ACTION_DOWN, k, port)
+            for (k in released) sendEmulatorKeyEvent(k, false, port)
+            for (k in pressed) sendEmulatorKeyEvent(k, true, port)
             return true
         }
         return super.onGenericMotionEvent(event)
@@ -359,7 +469,11 @@ class EmulatorActivity : AppCompatActivity() {
             2 -> 3
             else -> 1
         }
-        retroView.frameSpeed = currentSpeed
+        if (useMesen2) {
+            Mesen2Native.nativeSetSpeed(currentSpeed)
+        } else if (::retroView.isInitialized) {
+            retroView.frameSpeed = currentSpeed
+        }
         btnSpeed.text = "${currentSpeed}x"
     }
 
@@ -387,6 +501,45 @@ class EmulatorActivity : AppCompatActivity() {
         virtualController.releaseAll()
         val title = RomLibraryManager.formatDisplayTitle(romFileName)
         val padLabel = if (virtualPadVisible) "仮想コントローラー: ON → OFF" else "仮想コントローラー: OFF → ON"
+
+        if (useMesen2) {
+            val mesenItems = arrayOf(
+                "早送り切替 (現在: ${currentSpeed}x)",
+                padLabel,
+                "十字キー: ${dpadModeLabel(prefs.dpadMode)}",
+                "タッチキーの大きさ (${prefs.touchScalePercent}%)",
+                "仮想パッド透過度 (${prefs.touchOpacityPercent}%)",
+                "本体リセット",
+                "ゲーム終了",
+            )
+            AlertDialog.Builder(this)
+                .setTitle("$title (Mesen2)")
+                .setItems(mesenItems) { _, which ->
+                    when (which) {
+                        0 -> cycleSpeed()
+                        1 -> {
+                            virtualPadVisible = !virtualPadVisible
+                            prefs.virtualControllerEnabled = virtualPadVisible
+                            virtualController.visibility = if (virtualPadVisible) View.VISIBLE else View.GONE
+                        }
+                        2 -> showDpadModeDialog()
+                        3 -> showTouchScaleDialog()
+                        4 -> showOpacityDialog()
+                        5 -> {
+                            Mesen2Native.nativeReset()
+                            Toast.makeText(this, "リセットしました", Toast.LENGTH_SHORT).show()
+                        }
+                        6 -> {
+                            isExiting = true
+                            finish()
+                        }
+                    }
+                }
+                .setNegativeButton("ゲームに戻る", null)
+                .show()
+            return
+        }
+
         val items = arrayOf(
             "クイックセーブ (スロット選択)",
             "クイックロード (スロット選択)",
@@ -625,12 +778,22 @@ class EmulatorActivity : AppCompatActivity() {
     companion object {
         private const val EXTRA_CONSOLE = "console"
         private const val EXTRA_ROM_FILE_NAME = "rom_file_name"
+        private const val EXTRA_FC_EMULATOR_ENGINE = "fc_emulator_engine"
+        private const val EXTRA_MESEN_SHOW_FPS = "mesen_show_fps"
         private const val PRE_LAUNCH_SYNC_TIMEOUT_MS = 3_500L
 
-        fun createIntent(context: Context, console: EmulatorConsole, romFileName: String): Intent {
+        fun createIntent(
+            context: Context,
+            console: EmulatorConsole,
+            romFileName: String,
+            fcEmulatorEngine: String = EmulatorPrefs.ENGINE_FCEUMM,
+            mesenShowFps: Boolean = true,
+        ): Intent {
             return Intent(context, EmulatorActivity::class.java).apply {
                 putExtra(EXTRA_CONSOLE, console.id)
                 putExtra(EXTRA_ROM_FILE_NAME, romFileName)
+                putExtra(EXTRA_FC_EMULATOR_ENGINE, EmulatorPrefs.normalizeFcEmulatorEngine(fcEmulatorEngine))
+                putExtra(EXTRA_MESEN_SHOW_FPS, mesenShowFps)
             }
         }
 
