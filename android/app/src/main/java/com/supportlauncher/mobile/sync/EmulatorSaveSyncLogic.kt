@@ -29,7 +29,7 @@ data class SaveIndexEntry(
 data class SaveIndexDocument(
     val schemaVersion: Int = 1,
     val updatedAt: String = "",
-    val device: String = DEVICE_ANDROID,
+    val device: String = EmulatorSaveSyncLogic.DEVICE_ANDROID,
     val files: List<SaveIndexEntry> = emptyList(),
 )
 
