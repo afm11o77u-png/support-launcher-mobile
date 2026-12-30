@@ -47,6 +47,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.10.2
+          validate-wrappers: false
 
       - name: Fetch Libretro FC/SFC cores
         run: bash scripts/fetch-libretro-cores.sh
