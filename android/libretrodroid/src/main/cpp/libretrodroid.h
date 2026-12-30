@@ -29,6 +29,7 @@
 #include <memory>
 #include <optional>
 #include <chrono>
+#include <functional>
 
 #include "log.h"
 #include "core.h"
