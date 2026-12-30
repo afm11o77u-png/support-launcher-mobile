@@ -87,7 +87,7 @@ Java_com_supportlauncher_mobile_emulator_Mesen2Native_nativeInit(
     if (saveDir != nullptr) {
         const char* saveChars = env->GetStringUTFChars(saveDir, nullptr);
         if (saveChars != nullptr) {
-            FolderUtilities::SetSaveFolderOverride(saveChars);
+            FolderUtilities::SetFolderOverrides(saveChars, "", "", "");
             env->ReleaseStringUTFChars(saveDir, saveChars);
         }
     }
