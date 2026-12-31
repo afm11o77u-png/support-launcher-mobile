@@ -11,6 +11,7 @@
 #include "util/media_capture.h"
 #include "util/platform_misc.h"
 #include "util/postprocessing.h"
+#include "util/postprocessing_shader.h"
 #include "util/sockets.h"
 
 #include <memory>
@@ -78,7 +79,8 @@ void SaveCurrentSlot() {}
 } // namespace SaveStateSelectorUI
 
 namespace PostProcessing {
-class Shader {};
+Shader::Shader() = default;
+Shader::~Shader() = default;
 Chain DisplayChain(Config::DISPLAY_CHAIN_SECTION);
 Chain InternalChain(Config::INTERNAL_CHAIN_SECTION);
 Chain::Chain(const char* section) : m_section(section) {}
