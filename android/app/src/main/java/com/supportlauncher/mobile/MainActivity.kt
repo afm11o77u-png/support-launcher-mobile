@@ -651,6 +651,8 @@ class MainActivity : AppCompatActivity() {
                     syncAll(silent = false)
                 } catch (e: Exception) {
                     binding.tvAuthStatus.text = e.message ?: "サインインに失敗しました"
+                    binding.btnSignIn.text = "サインインをやり直す"
+                    binding.tvAuthRetryHint.visibility = View.VISIBLE
                 } finally {
                     binding.btnSignIn.isEnabled = true
                 }
@@ -1019,6 +1021,12 @@ class MainActivity : AppCompatActivity() {
         val signedIn = prefs.isSignedIn()
         binding.btnSignOut.visibility = if (signedIn) View.VISIBLE else View.GONE
         binding.btnSyncNow.isEnabled = signedIn && !syncing
+        if (signedIn) {
+            binding.btnSignIn.text = "Google サインイン"
+            binding.tvAuthRetryHint.visibility = View.GONE
+        } else {
+            binding.tvAuthRetryHint.visibility = if (prefs.hasCredentials()) View.VISIBLE else View.GONE
+        }
         binding.tvAuthStatus.text = when {
             signedIn -> "サインイン済み（リフレッシュトークン保持中）"
             prefs.hasCredentials() -> "未サインインです。「Google サインイン」を押してください。"

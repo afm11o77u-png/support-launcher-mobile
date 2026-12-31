@@ -1,6 +1,8 @@
 package com.supportlauncher.mobile.auth
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
@@ -85,6 +87,7 @@ class GoogleLoopbackOAuth(
         }
 
         exchangeCodeForTokens(
+            context = context,
             clientId = clientId,
             clientSecret = clientSecret,
             code = authCode,
@@ -112,6 +115,7 @@ class GoogleLoopbackOAuth(
         Companion.waitForAuthCode(serverSocket, expectedState)
 
     private suspend fun exchangeCodeForTokens(
+        context: Context,
         clientId: String,
         clientSecret: String,
         code: String,
@@ -127,7 +131,9 @@ class GoogleLoopbackOAuth(
             .add("grant_type", "authorization_code")
             .build()
 
-        val responseObj = exchangeWithRetry {
+        val responseObj = exchangeWithRetry(
+            networkStateProvider = { describeNetworkState(context) },
+        ) {
             executeTokenRequest(body, clearOnInvalidGrant = false, retryServerErrors = true)
         }
         val access = responseObj.optString("access_token", "")
@@ -253,10 +259,37 @@ class GoogleLoopbackOAuth(
             }
         }
 
+        internal fun describeNetworkState(context: Context): String = runCatching {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return@runCatching "connectivityManager=null"
+            val activeNetwork = cm.activeNetwork
+            val caps = activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            val isValidated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+            val isNotRestricted = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED) == true
+            val isMetered = cm.isActiveNetworkMetered
+            val bgRestrict = when (cm.restrictBackgroundStatus) {
+                ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED -> "DISABLED"
+                ConnectivityManager.RESTRICT_BACKGROUND_STATUS_WHITELISTED -> "WHITELISTED"
+                ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED -> "ENABLED"
+                else -> "UNKNOWN(${cm.restrictBackgroundStatus})"
+            }
+            val transports = buildList {
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) add("WIFI")
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) add("CELLULAR")
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) add("VPN")
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true) add("ETHERNET")
+            }.joinToString("+").ifEmpty { "NONE" }
+            "activeNetwork=${activeNetwork ?: "null"}, internet=$hasInternet, validated=$isValidated, notRestricted=$isNotRestricted, metered=$isMetered, bgRestrict=$bgRestrict, transports=$transports"
+        }.getOrElse { err ->
+            "networkStateError=${err.javaClass.name}:${err.message}"
+        }
+
         internal suspend fun <T> exchangeWithRetry(
             maxAttempts: Int = MAX_TOKEN_EXCHANGE_ATTEMPTS,
             retryDelayMs: Long = TOKEN_EXCHANGE_RETRY_DELAY_MS,
             delayFn: suspend (Long) -> Unit = { delay(it) },
+            networkStateProvider: () -> String = { "unavailable" },
             block: () -> T,
         ): T {
             require(maxAttempts >= 1) { "maxAttempts must be >= 1" }
@@ -266,23 +299,30 @@ class GoogleLoopbackOAuth(
                     return block()
                 } catch (e: IOException) {
                     lastError = e
+                    val netState = networkStateProvider()
                     Log.w(
                         LOG_TAG,
-                        "Token exchange attempt $attempt/$maxAttempts failed: ${e.javaClass.simpleName}: ${e.message}",
+                        "Token exchange attempt $attempt/$maxAttempts failed: type=${e.javaClass.name}, message=${e.message}, $netState",
                         e,
                     )
                     if (attempt < maxAttempts) {
                         delayFn(retryDelayMs)
                     }
                 } catch (e: OAuthException) {
-                    Log.e(LOG_TAG, "Token exchange failed (non-retryable): ${e.message}", e)
+                    val netState = networkStateProvider()
+                    Log.e(
+                        LOG_TAG,
+                        "Token exchange failed (non-retryable): type=${e.javaClass.name}, message=${e.message}, $netState",
+                        e,
+                    )
                     throw e
                 }
             }
             val finalError = lastError!!
+            val netState = networkStateProvider()
             Log.e(
                 LOG_TAG,
-                "Token exchange failed after $maxAttempts attempts: ${finalError.javaClass.simpleName}: ${finalError.message}",
+                "Token exchange failed after $maxAttempts attempts: type=${finalError.javaClass.name}, message=${finalError.message}, $netState",
                 finalError,
             )
             throw OAuthException(formatTokenExchangeNetworkError(finalError), finalError)

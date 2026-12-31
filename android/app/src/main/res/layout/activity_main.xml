@@ -392,6 +392,16 @@
                         android:textSize="13sp" />
 
                     <TextView
+                        android:id="@+id/tvAuthRetryHint"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="接続できない場合は、通信状態を確認して「サインインをやり直す」を押してください。上の「QRコードで読み込む」もそのまま使えます。"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp"
+                        android:visibility="gone" />
+
+                    <TextView
                         android:id="@+id/tvSaveSyncStatus"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"

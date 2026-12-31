@@ -164,6 +164,7 @@ class GoogleLoopbackOAuthTest {
     @Test
     fun exchangeWithRetry_exhaustsRetriesAndThrowsFriendlyOAuthException() = runBlocking {
         var attempts = 0
+        var netStateQueries = 0
         val delays = mutableListOf<Long>()
 
         try {
@@ -171,6 +172,10 @@ class GoogleLoopbackOAuthTest {
                 maxAttempts = 4,
                 retryDelayMs = 2_000L,
                 delayFn = { delays.add(it) },
+                networkStateProvider = {
+                    netStateQueries++
+                    "activeNetwork=100, internet=true, validated=true, bgRestrict=DISABLED"
+                },
             ) {
                 attempts++
                 throw UnknownHostException("Unable to resolve host \"oauth2.googleapis.com\": No address associated with hostname")
@@ -178,6 +183,7 @@ class GoogleLoopbackOAuthTest {
             fail("Expected OAuthException")
         } catch (e: OAuthException) {
             assertEquals(4, attempts)
+            assertEquals(5, netStateQueries)
             assertEquals(listOf(2_000L, 2_000L, 2_000L), delays)
             assertTrue(e.cause is UnknownHostException)
             assertTrue(e.message?.contains("Google に接続できませんでした") == true)
