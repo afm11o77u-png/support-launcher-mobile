@@ -19,12 +19,19 @@ enum class EmulatorConsole(
         displayName = "SFC (スーパーファミコン)",
         coreSoName = "libsnes9x_libretro_android.so",
         romExtensions = setOf("sfc", "smc", "fig", "swc", "bs"),
+    ),
+    PS(
+        id = "ps",
+        displayName = "PS (プレイステーション)",
+        coreSoName = "libduckstation_android.so",
+        romExtensions = setOf("cue", "chd", "iso", "m3u"),
     );
 
     companion object {
         fun fromId(id: String?): EmulatorConsole? = when (id?.trim()?.lowercase()) {
             "fc" -> FC
             "sfc" -> SFC
+            "ps" -> PS
             else -> null
         }
 
@@ -66,6 +73,12 @@ object EmulatorPaths {
         File(File(rootDir(filesDir), STATES_DIR), console.id)
 
     fun systemDir(filesDir: File): File = File(rootDir(filesDir), SYSTEM_DIR)
+
+    fun psBiosDir(filesDir: File): File = File(systemDir(filesDir), "ps")
+
+    fun duckstationHomeDir(filesDir: File): File = File(rootDir(filesDir), "duckstation_home")
+
+    fun duckstationResourcesDir(filesDir: File): File = File(duckstationHomeDir(filesDir), "resources")
 
     fun tempDir(filesDir: File): File = File(rootDir(filesDir), TMP_DIR)
 

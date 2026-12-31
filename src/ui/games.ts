@@ -20,6 +20,7 @@ export interface GamesHandle {
   onLaunchGame(listener: (rom: RomEntry) => void): void;
   onToggleFavorite(listener: (rom: RomEntry) => void): void;
   onImportFiles(listener: (files: File[]) => void): void;
+  onImportPsRoms(listener: () => void): void;
   onPrepareOffline(listener: () => void): void;
 }
 
@@ -40,6 +41,7 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
   let launchListener: (rom: RomEntry) => void = () => undefined;
   let favoriteListener: (rom: RomEntry) => void = () => undefined;
   let importFilesListener: (files: File[]) => void = () => undefined;
+  let importPsRomsListener: () => void = () => undefined;
   let prepareOfflineListener: () => void = () => undefined;
 
   let offlineStatus: OfflineCacheUiState = {
@@ -248,6 +250,46 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
       card.append(header, actions);
       packSection.append(card);
     }
+
+    if (isAndroid) {
+      const psInfo = state.packs.ps;
+      const psCard = h("div", { class: "pack-card" });
+      const psHeader = h("div", { class: "pack-head" });
+      psHeader.append(
+        h("strong", { text: "PS (プレイステーション)" }),
+        h("span", {
+          class: psInfo.installed ? "pack-badge ok" : "pack-badge",
+          text: psInfo.installed ? `導入済み (${psInfo.romCount}本)` : "未導入",
+        }),
+      );
+      const psActions = h("div", { class: "row tight" });
+      const importPsBtn = h("button", {
+        class: "primary",
+        type: "button",
+        text: "PS ROM を追加 (cue/bin, chd, iso, m3u)",
+      }) as HTMLButtonElement;
+      importPsBtn.disabled = busy;
+      importPsBtn.addEventListener("click", () => importPsRomsListener());
+      psActions.append(importPsBtn);
+
+      if (psInfo.installed) {
+        const deletePsBtn = h("button", {
+          class: "danger",
+          type: "button",
+          text: "削除",
+        }) as HTMLButtonElement;
+        deletePsBtn.disabled = busy;
+        deletePsBtn.addEventListener("click", () => {
+          if (window.confirm("PS の ROM を削除しますか？（メモリーカードは残ります）")) {
+            deleteListener("ps");
+          }
+        });
+        psActions.append(deletePsBtn);
+      }
+
+      psCard.append(psHeader, psActions);
+      packSection.append(psCard);
+    }
   }
 
   function renderProgress(): void {
@@ -343,6 +385,17 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
         active: consoleFilter === "sfc",
         onClick: () => {
           consoleFilter = consoleFilter === "sfc" ? "all" : "sfc";
+          visibleLimit = PAGE_SIZE;
+          renderControls();
+          renderRomList();
+          scrollListToTop();
+        },
+      },
+      {
+        label: "PS",
+        active: consoleFilter === "ps",
+        onClick: () => {
+          consoleFilter = consoleFilter === "ps" ? "all" : "ps";
           visibleLimit = PAGE_SIZE;
           renderControls();
           renderRomList();
@@ -509,6 +562,9 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
     },
     onImportFiles(listener) {
       importFilesListener = listener;
+    },
+    onImportPsRoms(listener) {
+      importPsRomsListener = listener;
     },
     onPrepareOffline(listener) {
       prepareOfflineListener = listener;

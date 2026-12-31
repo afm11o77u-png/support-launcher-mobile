@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.util.Rational
 import android.view.Gravity
 import android.view.View
@@ -57,11 +58,13 @@ import com.supportlauncher.mobile.data.SyncCache
 import com.supportlauncher.mobile.databinding.ActivityMainBinding
 import com.supportlauncher.mobile.drive.DriveApiException
 import com.supportlauncher.mobile.drive.GoogleDriveClient
+import com.supportlauncher.mobile.emulator.ArchiveExtractor
 import com.supportlauncher.mobile.emulator.EmulatorActivity
 import com.supportlauncher.mobile.emulator.EmulatorConsole
 import com.supportlauncher.mobile.emulator.EmulatorPaths
 import com.supportlauncher.mobile.emulator.EmulatorPrefs
 import com.supportlauncher.mobile.emulator.PackInstallProgress
+import com.supportlauncher.mobile.emulator.PsBiosManager
 import com.supportlauncher.mobile.emulator.RomLibraryManager
 import com.supportlauncher.mobile.emulator.RomPackInstaller
 import com.supportlauncher.mobile.sync.AndroidReleaseInfo
@@ -118,6 +121,22 @@ class MainActivity : AppCompatActivity() {
             refreshSettingsUi()
         }
         pushGamesStateToWebView()
+    }
+
+    private val psBiosPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            importPsBiosFromUri(uri)
+        }
+    }
+
+    private val psRomPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            importPsRomsFromUris(uris)
+        }
     }
 
     private val httpClient = OkHttpClient.Builder()
@@ -699,6 +718,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.btnImportPsBios.setOnClickListener {
+            psBiosPickerLauncher.launch(arrayOf("*/*"))
+        }
+
         binding.btnSaveSettings.setOnClickListener {
             saveSettingsFromUi()
             Toast.makeText(this, "設定を保存しました", Toast.LENGTH_SHORT).show()
@@ -821,7 +844,7 @@ class MainActivity : AppCompatActivity() {
             binding.tvWebTabTitle.text = when (tabId) {
                 R.id.nav_notes -> "メモ"
                 R.id.nav_guides -> "手順書"
-                else -> "ゲーム (FC/SFC)"
+                else -> "ゲーム (FC/SFC/PS)"
             }
             if (webReady) {
                 binding.appWebView.evaluateJavascript("window.__slmAndroid?.setTab('$webTab')", null)
@@ -1128,6 +1151,103 @@ class MainActivity : AppCompatActivity() {
         }
         if (binding.rgSfcRunAhead.checkedRadioButtonId != targetRunAheadId) {
             binding.rgSfcRunAhead.check(targetRunAheadId)
+        }
+        binding.tvPsBiosStatus.text = PsBiosManager.formatBiosStatus(filesDir)
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        return contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+        }
+    }
+
+    private fun importPsBiosFromUri(uri: Uri) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val fileName = PsBiosManager.sanitizeFileName(resolveDisplayName(uri))
+                val biosDir = EmulatorPaths.psBiosDir(filesDir).apply { mkdirs() }
+                val tmpFile = File(EmulatorPaths.tempDir(filesDir).apply { mkdirs() }, "bios_import.tmp")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    tmpFile.outputStream().use { out -> input.copyTo(out) }
+                } ?: throw IllegalStateException("BIOS ファイルを開けませんでした")
+
+                val size = tmpFile.length()
+                if (!PsBiosManager.isValidBiosSize(size)) {
+                    tmpFile.delete()
+                    throw IllegalStateException("PS1 の BIOS ファイルではありません（512KB 以上のファイルを選んでください）")
+                }
+
+                val destFile = File(biosDir, fileName)
+                if (!tmpFile.renameTo(destFile)) {
+                    tmpFile.copyTo(destFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                fileName
+            }
+            withContext(Dispatchers.Main) {
+                result.onSuccess { fileName ->
+                    refreshSettingsUi()
+                    Toast.makeText(this@MainActivity, "PS BIOS ($fileName) を取り込みました", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Toast.makeText(this@MainActivity, err.message ?: "BIOS 取り込みに失敗しました", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun importPsRomsFromUris(uris: List<Uri>) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val allowedExts = setOf("cue", "bin", "chd", "iso", "m3u", "zip", "7z")
+            var importedCount = 0
+            val errors = mutableListOf<String>()
+            val psRomsDir = EmulatorPaths.romsDir(filesDir, EmulatorConsole.PS).apply { mkdirs() }
+            val tmpDir = EmulatorPaths.tempDir(filesDir).apply { mkdirs() }
+
+            for (uri in uris) {
+                val rawName = resolveDisplayName(uri) ?: continue
+                val safeName = rawName.substringAfterLast('/').substringAfterLast('\\')
+                val ext = safeName.substringAfterLast('.', "").lowercase()
+                if (ext !in allowedExts) {
+                    errors.add("$safeName: 非対応の形式です")
+                    continue
+                }
+                runCatching {
+                    val tmpFile = File(tmpDir, "ps_import_${System.nanoTime()}.$ext")
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        tmpFile.outputStream().use { out -> input.copyTo(out) }
+                    } ?: throw IllegalStateException("ファイルを開けません")
+
+                    try {
+                        when (ext) {
+                            "zip" -> ArchiveExtractor.extractFlatZip(tmpFile, psRomsDir)
+                            "7z" -> ArchiveExtractor.extractFlat7z(tmpFile, psRomsDir)
+                            else -> {
+                                val dest = File(psRomsDir, safeName)
+                                if (!tmpFile.renameTo(dest)) {
+                                    tmpFile.copyTo(dest, overwrite = true)
+                                }
+                            }
+                        }
+                        importedCount++
+                    } finally {
+                        tmpFile.delete()
+                    }
+                }.onFailure { err ->
+                    errors.add("$safeName: ${err.message ?: "失敗"}")
+                }
+            }
+
+            withContext(Dispatchers.Main) {
+                pushGamesStateToWebView()
+                val msg = when {
+                    importedCount > 0 && errors.isEmpty() -> "PS ROM を $importedCount 件取り込みました"
+                    importedCount > 0 -> "PS ROM を $importedCount 件取り込みました（一部エラー: ${errors.first()}）"
+                    errors.isNotEmpty() -> errors.first()
+                    else -> "取り込めるファイルがありませんでした"
+                }
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -1557,6 +1677,13 @@ class MainActivity : AppCompatActivity() {
                     pushGamesStateToWebView()
                     Toast.makeText(this@MainActivity, "${console.displayName} パックを削除しました。", Toast.LENGTH_SHORT).show()
                 }
+            }
+        }
+
+        @JavascriptInterface
+        fun onImportPsRoms() {
+            runOnUiThread {
+                psRomPickerLauncher.launch(arrayOf("*/*"))
             }
         }
 

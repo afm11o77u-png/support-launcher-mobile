@@ -1,0 +1,307 @@
+#include "AndroidSoftwareGPUDevice.h"
+
+#include "core/achievements.h"
+#include "core/controller.h"
+#include "core/host.h"
+#include "core/settings.h"
+#include "core/system.h"
+
+#include "scmversion/scmversion.h"
+
+#include "util/audio_stream.h"
+#include "util/gpu_device.h"
+#include "util/input_manager.h"
+
+#include "common/file_system.h"
+#include "common/log.h"
+#include "common/memory_settings_interface.h"
+#include "common/path.h"
+#include "common/string_util.h"
+
+#include <android/log.h>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <mutex>
+
+Log_SetChannel(AndroidHost);
+
+const char* g_scm_hash_str = "aa955b8ae28314ae061613f0ddf13183a98aca03";
+const char* g_scm_branch_str = "gpl-3.0";
+const char* g_scm_tag_str = "GPL-3.0 (aa955b8)";
+const char* g_scm_date_str = "2024-09-01";
+
+namespace AndroidDuckHost {
+static std::mutex s_cpuQueueMutex;
+static std::deque<std::function<void()>> s_cpuQueue;
+static std::mutex s_errorMutex;
+static std::string s_lastError;
+
+void SetLastError(std::string msg)
+{
+  std::lock_guard<std::mutex> lock(s_errorMutex);
+  s_lastError = std::move(msg);
+  __android_log_print(ANDROID_LOG_ERROR, "DuckStation", "%s", s_lastError.c_str());
+}
+
+std::string GetLastError()
+{
+  std::lock_guard<std::mutex> lock(s_errorMutex);
+  return s_lastError;
+}
+
+void ClearCpuQueue()
+{
+  std::lock_guard<std::mutex> lock(s_cpuQueueMutex);
+  s_cpuQueue.clear();
+}
+} // namespace AndroidDuckHost
+
+void Host::ReportFatalError(std::string_view title, std::string_view message)
+{
+  std::string combined;
+  if (!title.empty())
+  {
+    combined.append(title);
+    combined.append(": ");
+  }
+  combined.append(message);
+  AndroidDuckHost::SetLastError(std::move(combined));
+}
+
+void Host::ReportErrorAsync(std::string_view title, std::string_view message)
+{
+  std::string combined;
+  if (!title.empty())
+  {
+    combined.append(title);
+    combined.append(": ");
+  }
+  combined.append(message);
+  AndroidDuckHost::SetLastError(std::move(combined));
+}
+
+bool Host::ConfirmMessage(std::string_view title, std::string_view message)
+{
+  (void)title;
+  (void)message;
+  return true;
+}
+
+void Host::ReportDebuggerMessage(std::string_view message)
+{
+  __android_log_print(ANDROID_LOG_DEBUG, "DuckStation", "%.*s",
+                      static_cast<int>(message.size()), message.data());
+}
+
+std::span<const std::pair<const char*, const char*>> Host::GetAvailableLanguageList()
+{
+  return {};
+}
+
+bool Host::ChangeLanguage(const char* new_language)
+{
+  (void)new_language;
+  return false;
+}
+
+s32 Host::Internal::GetTranslatedStringImpl(std::string_view context, std::string_view msg, char* tbuf,
+                                            size_t tbuf_space)
+{
+  (void)context;
+  if (msg.size() > tbuf_space)
+    return -1;
+  if (msg.empty())
+    return 0;
+  std::memcpy(tbuf, msg.data(), msg.size());
+  return static_cast<s32>(msg.size());
+}
+
+std::string Host::TranslatePluralToString(const char* context, const char* msg, const char* disambiguation, int count)
+{
+  (void)context;
+  (void)disambiguation;
+  TinyString count_str = TinyString::from_format("{}", count);
+  std::string ret(msg);
+  for (;;)
+  {
+    const std::string::size_type pos = ret.find("%n");
+    if (pos == std::string::npos)
+      break;
+    ret.replace(pos, 2, count_str.view());
+  }
+  return ret;
+}
+
+SmallString Host::TranslatePluralToSmallString(const char* context, const char* msg, const char* disambiguation,
+                                               int count)
+{
+  (void)context;
+  (void)disambiguation;
+  SmallString ret(msg);
+  ret.replace("%n", TinyString::from_format("{}", count));
+  return ret;
+}
+
+void Host::LoadSettings(SettingsInterface& si, std::unique_lock<std::mutex>& lock)
+{
+  (void)si;
+  (void)lock;
+}
+
+void Host::CheckForSettingsChanges(const Settings& old_settings)
+{
+  (void)old_settings;
+}
+
+void Host::CommitBaseSettingChanges()
+{
+}
+
+bool Host::ResourceFileExists(std::string_view filename, bool allow_override)
+{
+  (void)allow_override;
+  const std::string path(Path::Combine(EmuFolders::Resources, filename));
+  return FileSystem::FileExists(path.c_str());
+}
+
+std::optional<DynamicHeapArray<u8>> Host::ReadResourceFile(std::string_view filename, bool allow_override)
+{
+  (void)allow_override;
+  const std::string path(Path::Combine(EmuFolders::Resources, filename));
+  return FileSystem::ReadBinaryFile(path.c_str());
+}
+
+std::optional<std::string> Host::ReadResourceFileToString(std::string_view filename, bool allow_override)
+{
+  (void)allow_override;
+  const std::string path(Path::Combine(EmuFolders::Resources, filename));
+  return FileSystem::ReadFileToString(path.c_str());
+}
+
+std::optional<std::time_t> Host::GetResourceFileTimestamp(std::string_view filename, bool allow_override)
+{
+  (void)allow_override;
+  const std::string path(Path::Combine(EmuFolders::Resources, filename));
+  FILESYSTEM_STAT_DATA sd;
+  if (!FileSystem::StatFile(path.c_str(), &sd))
+    return std::nullopt;
+  return sd.ModificationTime;
+}
+
+void Host::OnSystemStarting() {}
+void Host::OnSystemStarted() {}
+void Host::OnSystemDestroyed() {}
+void Host::OnSystemPaused() {}
+void Host::OnSystemResumed() {}
+void Host::OnIdleStateChanged() {}
+void Host::OnPerformanceCountersUpdated() {}
+void Host::OnGameChanged(const std::string& disc_path, const std::string& game_serial, const std::string& game_name)
+{
+  __android_log_print(ANDROID_LOG_INFO, "DuckStation", "Game: %s (%s) [%s]",
+                      game_name.c_str(), game_serial.c_str(), disc_path.c_str());
+}
+void Host::OnMediaCaptureStarted() {}
+void Host::OnMediaCaptureStopped() {}
+
+void Host::PumpMessagesOnCPUThread()
+{
+  std::deque<std::function<void()>> localQueue;
+  {
+    std::lock_guard<std::mutex> lock(AndroidDuckHost::s_cpuQueueMutex);
+    localQueue.swap(AndroidDuckHost::s_cpuQueue);
+  }
+  while (!localQueue.empty())
+  {
+    auto fn = std::move(localQueue.front());
+    localQueue.pop_front();
+    if (fn)
+      fn();
+  }
+}
+
+void Host::RunOnCPUThread(std::function<void()> function, bool block)
+{
+  (void)block;
+  std::lock_guard<std::mutex> lock(AndroidDuckHost::s_cpuQueueMutex);
+  AndroidDuckHost::s_cpuQueue.push_back(std::move(function));
+}
+
+void Host::RequestResizeHostDisplay(s32 width, s32 height)
+{
+  (void)width;
+  (void)height;
+}
+
+void Host::RequestExitApplication(bool save_state_if_running) { (void)save_state_if_running; }
+void Host::RequestExitBigPicture() {}
+void Host::RequestSystemShutdown(bool allow_confirm, bool save_state)
+{
+  (void)allow_confirm;
+  (void)save_state;
+}
+
+bool Host::IsFullscreen() { return false; }
+void Host::SetFullscreen(bool enabled) { (void)enabled; }
+
+std::optional<WindowInfo> Host::AcquireRenderWindow(bool recreate_window)
+{
+  (void)recreate_window;
+  WindowInfo wi;
+  wi.SetSurfaceless();
+  return wi;
+}
+
+void Host::ReleaseRenderWindow() {}
+void Host::FrameDone() {}
+void Host::OpenURL(std::string_view url) { (void)url; }
+bool Host::CopyTextToClipboard(std::string_view text) { (void)text; return false; }
+void Host::SetMouseMode(bool relative, bool hide_cursor) { (void)relative; (void)hide_cursor; }
+
+void Host::OnAchievementsLoginRequested(Achievements::LoginRequestReason reason) { (void)reason; }
+void Host::OnAchievementsLoginSuccess(const char* username, u32 points, u32 sc_points, u32 unread_messages)
+{
+  (void)username; (void)points; (void)sc_points; (void)unread_messages;
+}
+void Host::OnAchievementsRefreshed() {}
+void Host::OnAchievementsHardcoreModeChanged(bool enabled) { (void)enabled; }
+void Host::OnCoverDownloaderOpenRequested() {}
+bool Host::ShouldPreferHostFileSelector() { return false; }
+void Host::OpenHostFileSelectorAsync(std::string_view title, bool select_directory, FileSelectorCallback callback,
+                                     FileSelectorFilters filters, std::string_view initial_directory)
+{
+  (void)title; (void)select_directory; (void)filters; (void)initial_directory;
+  callback(std::string());
+}
+
+std::optional<u32> InputManager::ConvertHostKeyboardStringToCode(std::string_view str)
+{
+  (void)str;
+  return std::nullopt;
+}
+std::optional<std::string> InputManager::ConvertHostKeyboardCodeToString(u32 code)
+{
+  (void)code;
+  return std::nullopt;
+}
+const char* InputManager::ConvertHostKeyboardCodeToIcon(u32 code)
+{
+  (void)code;
+  return nullptr;
+}
+
+void Host::AddFixedInputBindings(SettingsInterface& si) { (void)si; }
+void Host::OnInputDeviceConnected(std::string_view identifier, std::string_view device_name)
+{
+  (void)identifier; (void)device_name;
+}
+void Host::OnInputDeviceDisconnected(InputBindingKey key, std::string_view identifier)
+{
+  (void)key; (void)identifier;
+}
+std::optional<WindowInfo> Host::GetTopLevelWindowInfo() { return std::nullopt; }
+void Host::RefreshGameListAsync(bool invalidate_cache) { (void)invalidate_cache; }
+void Host::CancelGameListRefresh() {}
+
+BEGIN_HOTKEY_LIST(g_host_hotkeys)
+END_HOTKEY_LIST()

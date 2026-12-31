@@ -55,6 +55,9 @@ jobs:
       - name: Fetch Mesen2 core source (v2.1.1)
         run: bash scripts/fetch-mesen2.sh
 
+      - name: Fetch DuckStation core source (GPL-3.0)
+        run: bash scripts/fetch-duckstation.sh
+
       - name: Prepare release keystore
         id: keystore
         env:
@@ -90,6 +93,11 @@ jobs:
             exit 1
           fi
           cp "$APK_SRC" release-assets/support-launcher-mobile.apk
+          unzip -l release-assets/support-launcher-mobile.apk | grep -q "lib/arm64-v8a/libduckstation_android.so" || {
+            echo "ERROR: libduckstation_android.so is missing from APK"
+            exit 1
+          }
+          echo "Verified lib/arm64-v8a/libduckstation_android.so is present in APK"
           APK_SHA256=$(sha256sum release-assets/support-launcher-mobile.apk | awk '{print $1}')
           APK_SIZE=$(stat -c%s release-assets/support-launcher-mobile.apk)
           PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")

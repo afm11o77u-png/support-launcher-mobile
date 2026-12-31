@@ -14,6 +14,7 @@ export interface AndroidNativeBridge {
   onInstallRomPack?(consoleId: string): void;
   onCancelRomPackInstall?(): void;
   onDeleteRomPack?(consoleId: string): void;
+  onImportPsRoms?(): void;
   onLaunchGame?(consoleId: string, fileName: string): void;
   onToggleFavoriteGame?(consoleId: string, fileName: string): void;
 }

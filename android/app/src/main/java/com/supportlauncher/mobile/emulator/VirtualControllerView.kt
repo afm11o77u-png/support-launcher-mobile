@@ -124,6 +124,78 @@ class VirtualControllerView @JvmOverloads constructor(
                     accentColor = Color.rgb(220, 72, 72),
                 ),
             )
+        } else if (console == EmulatorConsole.PS) {
+            val diamond = btnRadius * 1.4f
+            buttons.add(
+                PadButton(
+                    keyCode = KeyEvent.KEYCODE_BUTTON_Y,
+                    label = "□",
+                    rect = circleRect(rightCenterX - diamond, rightCenterY, btnRadius),
+                    accentColor = Color.rgb(214, 108, 178),
+                ),
+            )
+            buttons.add(
+                PadButton(
+                    keyCode = KeyEvent.KEYCODE_BUTTON_X,
+                    label = "△",
+                    rect = circleRect(rightCenterX, rightCenterY - diamond, btnRadius),
+                    accentColor = Color.rgb(58, 178, 118),
+                ),
+            )
+            buttons.add(
+                PadButton(
+                    keyCode = KeyEvent.KEYCODE_BUTTON_B,
+                    label = "×",
+                    rect = circleRect(rightCenterX, rightCenterY + diamond, btnRadius),
+                    accentColor = Color.rgb(72, 134, 224),
+                ),
+            )
+            buttons.add(
+                PadButton(
+                    keyCode = KeyEvent.KEYCODE_BUTTON_A,
+                    label = "○",
+                    rect = circleRect(rightCenterX + diamond, rightCenterY, btnRadius),
+                    accentColor = Color.rgb(220, 72, 72),
+                ),
+            )
+
+            // L1 / L2 / R1 / R2 shoulder buttons
+            val shoulderW = metrics.shoulderW
+            val shoulderH = metrics.shoulderH
+            val shoulderY = metrics.shoulderY
+            val l2Y = (shoulderY - shoulderH - 8f * density).coerceAtLeast(8f * density)
+            buttons.add(
+                PadButton(
+                    keyCode = KeyEvent.KEYCODE_BUTTON_L2,
+                    label = "L2",
+                    rect = RectF(padMargin, l2Y, padMargin + shoulderW, l2Y + shoulderH),
+                    isCircle = false,
+                ),
+            )
+            buttons.add(
+                PadButton(
+                    keyCode = KeyEvent.KEYCODE_BUTTON_L1,
+                    label = "L1",
+                    rect = RectF(padMargin, shoulderY, padMargin + shoulderW, shoulderY + shoulderH),
+                    isCircle = false,
+                ),
+            )
+            buttons.add(
+                PadButton(
+                    keyCode = KeyEvent.KEYCODE_BUTTON_R2,
+                    label = "R2",
+                    rect = RectF(w - padMargin - shoulderW, l2Y, w - padMargin, l2Y + shoulderH),
+                    isCircle = false,
+                ),
+            )
+            buttons.add(
+                PadButton(
+                    keyCode = KeyEvent.KEYCODE_BUTTON_R1,
+                    label = "R1",
+                    rect = RectF(w - padMargin - shoulderW, shoulderY, w - padMargin, shoulderY + shoulderH),
+                    isCircle = false,
+                ),
+            )
         } else {
             val diamond = btnRadius * 1.4f
             buttons.add(

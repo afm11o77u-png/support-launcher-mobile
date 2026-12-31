@@ -1,9 +1,10 @@
 import { compareUtc } from "./time";
 
-export type GameConsole = "fc" | "sfc";
+export type GameConsole = "fc" | "sfc" | "ps";
 
 export const FC_ROM_EXTENSIONS = new Set(["nes", "fds", "unf", "unif"]);
 export const SFC_ROM_EXTENSIONS = new Set(["sfc", "smc", "fig", "swc", "bs"]);
+export const PS_ROM_EXTENSIONS = new Set(["cue", "chd", "iso", "m3u"]);
 export const BOXART_EXTENSIONS = new Set(["jpg", "jpeg", "png", "webp"]);
 
 export interface RomPackEntry {
@@ -54,6 +55,7 @@ export interface GamesState {
   packs: {
     fc: PackStatus;
     sfc: PackStatus;
+    ps: PackStatus;
   };
   roms: RomEntry[];
 }
@@ -80,6 +82,7 @@ export function emptyGamesState(): GamesState {
     packs: {
       fc: { ...EMPTY_PACK },
       sfc: { ...EMPTY_PACK },
+      ps: { ...EMPTY_PACK },
     },
     roms: [],
   };
@@ -99,7 +102,7 @@ function asPackStatus(raw: unknown): PackStatus {
 function asRomEntry(raw: unknown): RomEntry | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
-  const consoleId = obj.console === "fc" || obj.console === "sfc" ? obj.console : null;
+  const consoleId = obj.console === "fc" || obj.console === "sfc" || obj.console === "ps" ? obj.console : null;
   const fileName = typeof obj.fileName === "string" ? obj.fileName : "";
   if (!consoleId || !fileName) return null;
   return {
@@ -125,6 +128,7 @@ export function parseGamesState(json: string): GamesState | null {
       packs: {
         fc: asPackStatus(packsRaw.fc),
         sfc: asPackStatus(packsRaw.sfc),
+        ps: asPackStatus(packsRaw.ps),
       },
       roms,
     };

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DUCKSTATION_COMMIT="aa955b8ae28314ae061613f0ddf13183a98aca03"
+DEST_DIR="third_party/duckstation"
+
+if [ -d "$DEST_DIR/.git" ]; then
+  CURRENT_COMMIT="$(git -C "$DEST_DIR" rev-parse HEAD || true)"
+  if [ "$CURRENT_COMMIT" = "$DUCKSTATION_COMMIT" ]; then
+    echo "DuckStation ($DUCKSTATION_COMMIT) already present at $DEST_DIR"
+    exit 0
+  fi
+  echo "Existing DuckStation checkout ($CURRENT_COMMIT) does not match $DUCKSTATION_COMMIT; re-cloning..."
+  rm -rf "$DEST_DIR"
+fi
+
+mkdir -p "$DEST_DIR"
+git -C "$DEST_DIR" init
+git -C "$DEST_DIR" remote add origin https://github.com/stenzek/duckstation.git
+git -C "$DEST_DIR" fetch --depth 1 origin "$DUCKSTATION_COMMIT"
+git -C "$DEST_DIR" checkout FETCH_HEAD
+
+ACTUAL_COMMIT="$(git -C "$DEST_DIR" rev-parse HEAD)"
+if [ "$ACTUAL_COMMIT" != "$DUCKSTATION_COMMIT" ]; then
+  echo "ERROR: Expected DuckStation commit $DUCKSTATION_COMMIT but got $ACTUAL_COMMIT" >&2
+  exit 1
+fi
+
+echo "Fetched DuckStation ($ACTUAL_COMMIT) into $DEST_DIR"
+
+RES_DEST="android/app/src/main/assets/duckstation/resources"
+mkdir -p "$RES_DEST"
+cp -f "$DEST_DIR/data/resources/gamedb.yaml" "$RES_DEST/gamedb.yaml"
+cp -f "$DEST_DIR/data/resources/discdb.yaml" "$RES_DEST/discdb.yaml"
+echo "Copied DuckStation game/disc databases into $RES_DEST"

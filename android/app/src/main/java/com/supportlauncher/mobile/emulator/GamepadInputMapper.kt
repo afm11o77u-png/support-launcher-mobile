@@ -39,10 +39,12 @@ object GamepadInputMapper {
         return true
     }
 
-    fun mapKeyCode(keyCode: Int): Int = when (keyCode) {
+    fun mapKeyCode(keyCode: Int): Int = mapKeyCode(keyCode, null)
+
+    fun mapKeyCode(keyCode: Int, console: EmulatorConsole?): Int = when (keyCode) {
         KeyEvent.KEYCODE_DPAD_CENTER -> KeyEvent.KEYCODE_BUTTON_A
-        KeyEvent.KEYCODE_BUTTON_L2 -> KeyEvent.KEYCODE_BUTTON_L1
-        KeyEvent.KEYCODE_BUTTON_R2 -> KeyEvent.KEYCODE_BUTTON_R1
+        KeyEvent.KEYCODE_BUTTON_L2 -> if (console == EmulatorConsole.PS) KeyEvent.KEYCODE_BUTTON_L2 else KeyEvent.KEYCODE_BUTTON_L1
+        KeyEvent.KEYCODE_BUTTON_R2 -> if (console == EmulatorConsole.PS) KeyEvent.KEYCODE_BUTTON_R2 else KeyEvent.KEYCODE_BUTTON_R1
         else -> keyCode
     }
 

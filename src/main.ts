@@ -279,6 +279,7 @@ if (isAndroid) {
   games.onInstallPack((consoleId) => window.AndroidBridge?.onInstallRomPack?.(consoleId));
   games.onCancelInstall(() => window.AndroidBridge?.onCancelRomPackInstall?.());
   games.onDeletePack((consoleId) => window.AndroidBridge?.onDeleteRomPack?.(consoleId));
+  games.onImportPsRoms(() => window.AndroidBridge?.onImportPsRoms?.());
   games.onLaunchGame((rom) => window.AndroidBridge?.onLaunchGame?.(rom.console, rom.fileName));
   games.onToggleFavorite((rom) => window.AndroidBridge?.onToggleFavoriteGame?.(rom.console, rom.fileName));
 } else {

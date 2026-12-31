@@ -64,7 +64,12 @@ object RomLibraryManager {
                 }
                 val key = EmulatorPrefs.gameKey(console, romFile.name)
                 val lastPlayed = recent[key] ?: 0L
-                val sramExists = EmulatorPaths.sramFile(filesDir, console, romFile.name).isFile
+                val sramExists = if (console == EmulatorConsole.PS) {
+                    val psSaveDir = EmulatorPaths.savesDir(filesDir, console)
+                    psSaveDir.listFiles()?.any { it.isFile && it.extension.equals("mcd", ignoreCase = true) } == true
+                } else {
+                    EmulatorPaths.sramFile(filesDir, console, romFile.name).isFile
+                }
 
                 romsArray.put(
                     JSONObject().apply {

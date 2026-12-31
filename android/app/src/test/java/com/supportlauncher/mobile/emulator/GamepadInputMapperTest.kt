@@ -22,6 +22,8 @@ class GamepadInputMapperTest {
         assertEquals(KeyEvent.KEYCODE_BUTTON_L1, GamepadInputMapper.mapKeyCode(KeyEvent.KEYCODE_BUTTON_L2))
         assertEquals(KeyEvent.KEYCODE_BUTTON_R1, GamepadInputMapper.mapKeyCode(KeyEvent.KEYCODE_BUTTON_R2))
         assertEquals(KeyEvent.KEYCODE_BUTTON_X, GamepadInputMapper.mapKeyCode(KeyEvent.KEYCODE_BUTTON_X))
+        assertEquals(KeyEvent.KEYCODE_BUTTON_L2, GamepadInputMapper.mapKeyCode(KeyEvent.KEYCODE_BUTTON_L2, EmulatorConsole.PS))
+        assertEquals(KeyEvent.KEYCODE_BUTTON_R2, GamepadInputMapper.mapKeyCode(KeyEvent.KEYCODE_BUTTON_R2, EmulatorConsole.PS))
     }
 
     @Test

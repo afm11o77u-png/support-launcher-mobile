@@ -60,6 +60,7 @@ class EmulatorActivity : AppCompatActivity() {
     private lateinit var retroHost: FrameLayout
     private lateinit var retroView: GLRetroView
     private var mesenSurfaceView: Mesen2SurfaceView? = null
+    private var duckSurfaceView: DuckStationSurfaceView? = null
     private var tvFpsOverlay: TextView? = null
     private lateinit var virtualController: VirtualControllerView
     private lateinit var topControls: LinearLayout
@@ -67,6 +68,7 @@ class EmulatorActivity : AppCompatActivity() {
     private lateinit var btnMenu: MaterialButton
 
     private var useMesen2 = false
+    private var useDuckStation = false
     private var mesenShowFps = false
     private var sfcRunAheadFrames = EmulatorPrefs.RUN_AHEAD_OFF
     private var currentSpeed = 1
@@ -79,8 +81,12 @@ class EmulatorActivity : AppCompatActivity() {
     private val fpsHandler = Handler(Looper.getMainLooper())
     private val fpsUpdateRunnable = object : Runnable {
         override fun run() {
-            if (!isFinishing && !isDestroyed && useMesen2 && mesenShowFps) {
-                val fps = Mesen2Native.nativeGetActualFps()
+            if (!isFinishing && !isDestroyed && ((useMesen2 && mesenShowFps) || useDuckStation)) {
+                val fps = if (useDuckStation) {
+                    DuckStationNative.nativeGetActualFps()
+                } else {
+                    Mesen2Native.nativeGetActualFps()
+                }
                 tvFpsOverlay?.text = String.format(Locale.US, "%.1f fps", fps)
                 fpsHandler.postDelayed(this, 500L)
             }
@@ -114,6 +120,7 @@ class EmulatorActivity : AppCompatActivity() {
             intent.getStringExtra(EXTRA_FC_EMULATOR_ENGINE) ?: prefs.fcEmulatorEngine,
         )
         useMesen2 = console == EmulatorConsole.FC && requestedFcEngine == EmulatorPrefs.ENGINE_MESEN2
+        useDuckStation = console == EmulatorConsole.PS
         mesenShowFps = intent.getBooleanExtra(EXTRA_MESEN_SHOW_FPS, prefs.mesenShowFps)
         sfcRunAheadFrames = if (console == EmulatorConsole.SFC) {
             EmulatorPrefs.normalizeSfcRunAheadFrames(
@@ -134,6 +141,8 @@ class EmulatorActivity : AppCompatActivity() {
 
         if (useMesen2) {
             setupMesen2View()
+        } else if (useDuckStation) {
+            setupDuckStationView()
         } else {
             val coreFile = File(applicationInfo.nativeLibraryDir, console.coreSoName)
             if (!coreFile.isFile) {
@@ -212,7 +221,7 @@ class EmulatorActivity : AppCompatActivity() {
             setBackgroundColor(Color.BLACK)
         }
         retroHost = FrameLayout(this).apply {
-            setBackgroundColor(if (useMesen2) Color.TRANSPARENT else Color.BLACK)
+            setBackgroundColor(if (useMesen2 || useDuckStation) Color.TRANSPARENT else Color.BLACK)
             setOnClickListener {
                 if (!virtualPadVisible) {
                     showEmulatorMenu()
@@ -245,6 +254,7 @@ class EmulatorActivity : AppCompatActivity() {
             setPadding((12 * density).toInt(), (6 * density).toInt(), (12 * density).toInt(), (6 * density).toInt())
             setBackgroundColor(Color.argb(160, 22, 32, 29))
             setTextColor(Color.WHITE)
+            visibility = if (useDuckStation) View.GONE else View.VISIBLE
             setOnClickListener { cycleSpeed() }
         }
         btnMenu = MaterialButton(this).apply {
@@ -282,7 +292,7 @@ class EmulatorActivity : AppCompatActivity() {
             ),
         )
 
-        if (useMesen2 && mesenShowFps) {
+        if ((useMesen2 && mesenShowFps) || useDuckStation) {
             tvFpsOverlay = TextView(this).apply {
                 text = "0.0 fps"
                 textSize = 12f
@@ -342,6 +352,63 @@ class EmulatorActivity : AppCompatActivity() {
                 Toast.LENGTH_LONG,
             ).show()
             finish()
+        }
+    }
+
+    private fun setupDuckStationView() {
+        if (!PsBiosManager.hasAnyBios(filesDir)) {
+            AlertDialog.Builder(this)
+                .setTitle("PS BIOS が見つかりません")
+                .setMessage("PlayStation のゲームを起動するには BIOS ファイル（例: scph5500.bin / scph5501.bin / scph1001.bin など）が必要です。\n\n設定タブの「PS エミュレーター設定」にある「PS BIOS を取り込む」から BIOS ファイルを取り込んでください。")
+                .setCancelable(false)
+                .setPositiveButton("閉じる") { _, _ -> finish() }
+                .show()
+            return
+        }
+
+        runCatching {
+            DuckStationNative.ensureLoaded()
+            val homeDir = EmulatorPaths.duckstationHomeDir(filesDir).apply { mkdirs() }
+            val biosDir = EmulatorPaths.psBiosDir(filesDir).apply { mkdirs() }
+            val savesDir = EmulatorPaths.savesDir(filesDir, console).apply { mkdirs() }
+            val resourcesDir = PsBiosManager.ensureDuckStationResourcesCopied(this, filesDir)
+
+            check(
+                DuckStationNative.nativeInit(
+                    homeDir.absolutePath,
+                    biosDir.absolutePath,
+                    savesDir.absolutePath,
+                    resourcesDir.absolutePath,
+                ),
+            ) {
+                DuckStationNative.nativeGetLastError().ifBlank { "DuckStation の初期化に失敗しました" }
+            }
+
+            val surfaceView = DuckStationSurfaceView(this)
+            duckSurfaceView = surfaceView
+            lifecycle.addObserver(surfaceView)
+            retroHost.addView(
+                surfaceView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER,
+                ),
+            )
+
+            check(DuckStationNative.nativeStart(romFile.absolutePath)) {
+                DuckStationNative.nativeGetLastError().ifBlank { "PS ゲームの起動に失敗しました" }
+            }
+            surfaceView.markRomLoaded()
+            fpsHandler.removeCallbacks(fpsUpdateRunnable)
+            fpsHandler.post(fpsUpdateRunnable)
+        }.onFailure { err ->
+            AlertDialog.Builder(this)
+                .setTitle("DuckStation 起動エラー")
+                .setMessage(err.message ?: "不明なエラーが発生しました")
+                .setCancelable(false)
+                .setPositiveButton("閉じる") { _, _ -> finish() }
+                .show()
         }
     }
 
@@ -436,7 +503,7 @@ class EmulatorActivity : AppCompatActivity() {
 
     override fun onPause() {
         virtualController.releaseAll()
-        if (!useMesen2 && !isExiting) {
+        if (!useMesen2 && !useDuckStation && !isExiting) {
             saveSram()
         }
         super.onPause()
@@ -446,21 +513,26 @@ class EmulatorActivity : AppCompatActivity() {
         fpsHandler.removeCallbacks(fpsUpdateRunnable)
         if (useMesen2) {
             runCatching { Mesen2Native.nativeStop() }
+        } else if (useDuckStation) {
+            runCatching { DuckStationNative.nativeStop() }
         }
         super.onDestroy()
         Process.killProcess(Process.myPid())
     }
 
-    private fun isEmulatorReady(): Boolean = if (useMesen2) {
-        mesenSurfaceView != null
-    } else {
-        ::retroView.isInitialized
+    private fun isEmulatorReady(): Boolean = when {
+        useMesen2 -> mesenSurfaceView != null
+        useDuckStation -> duckSurfaceView != null
+        else -> ::retroView.isInitialized
     }
 
     private fun sendEmulatorKeyEvent(keyCode: Int, isDown: Boolean, port: Int) {
         if (useMesen2) {
             val btnIndex = Mesen2InputMapper.toMesenButtonIndex(keyCode) ?: return
             Mesen2Native.nativeSetKeyState(port, btnIndex, isDown)
+        } else if (useDuckStation) {
+            val btnIndex = DuckStationInputMapper.toDuckStationButtonIndex(keyCode) ?: return
+            DuckStationNative.nativeSetKeyState(port, btnIndex, isDown)
         } else if (::retroView.isInitialized) {
             val action = if (isDown) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
             retroView.sendKeyEvent(action, keyCode, port = port)
@@ -471,7 +543,7 @@ class EmulatorActivity : AppCompatActivity() {
         if (isEmulatorReady() && GamepadInputMapper.isGamepadKey(event.keyCode, event.source)) {
             if (event.repeatCount == 0 && (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)) {
                 onExternalGamepadDetected()
-                val mapped = GamepadInputMapper.mapKeyCode(event.keyCode)
+                val mapped = GamepadInputMapper.mapKeyCode(event.keyCode, console)
                 val port = GamepadInputMapper.resolvePort(event.device?.controllerNumber ?: 0)
                 sendEmulatorKeyEvent(mapped, event.action == KeyEvent.ACTION_DOWN, port)
             }
@@ -489,7 +561,7 @@ class EmulatorActivity : AppCompatActivity() {
             val axisX = event.getAxisValue(MotionEvent.AXIS_X)
             val axisY = event.getAxisValue(MotionEvent.AXIS_Y)
 
-            if (useMesen2) {
+            if (useMesen2 || useDuckStation) {
                 val nextHat = GamepadInputMapper.dpadKeysFromAxes(hatX, hatY)
                 for (k in activeHatDpadKeys - nextHat) sendEmulatorKeyEvent(k, false, port)
                 for (k in nextHat - activeHatDpadKeys) sendEmulatorKeyEvent(k, true, port)
@@ -574,6 +646,36 @@ class EmulatorActivity : AppCompatActivity() {
         virtualController.releaseAll()
         val title = RomLibraryManager.formatDisplayTitle(romFileName)
         val padLabel = if (virtualPadVisible) "仮想コントローラー: ON → OFF" else "仮想コントローラー: OFF → ON"
+
+        if (useDuckStation) {
+            val psItems = arrayOf(
+                padLabel,
+                "本体リセット",
+                "ゲーム終了",
+            )
+            AlertDialog.Builder(this)
+                .setTitle(title)
+                .setItems(psItems) { _, which ->
+                    when (which) {
+                        0 -> {
+                            virtualPadVisible = !virtualPadVisible
+                            prefs.virtualControllerEnabled = virtualPadVisible
+                            virtualController.visibility = if (virtualPadVisible) View.VISIBLE else View.GONE
+                        }
+                        1 -> {
+                            DuckStationNative.nativeReset()
+                            Toast.makeText(this, "リセットしました", Toast.LENGTH_SHORT).show()
+                        }
+                        2 -> {
+                            isExiting = true
+                            finish()
+                        }
+                    }
+                }
+                .setNegativeButton("ゲームに戻る", null)
+                .show()
+            return
+        }
 
         if (useMesen2) {
             val mesenItems = arrayOf(

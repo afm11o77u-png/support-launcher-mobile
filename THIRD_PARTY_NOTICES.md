@@ -11,3 +11,9 @@
 - Tag / Commit: `0.13.2` (`0ebd299624bfd51a0a1336dd0a2c56fe7ddbc0e3`)
 - License: GNU General Public License v3.0 (GPL-3.0)
 - Notice: Included as the `:libretrodroid` module with native run-ahead support added for SFC (`snes9x`).
+
+## DuckStation
+- Repository: https://github.com/stenzek/duckstation
+- Commit: `aa955b8ae28314ae061613f0ddf13183a98aca03` (GPL-3.0 era, prior to `7f4e5d55db`)
+- License: GNU General Public License v3.0 (GPL-3.0)
+- Notice: DuckStation core (`src/core`, `src/common`, `src/util`, and bundled dependencies) is compiled into `libduckstation_android.so` for `arm64-v8a` under the terms of the GPL-3.0 license.

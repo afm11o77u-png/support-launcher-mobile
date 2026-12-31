@@ -67,3 +67,5 @@ target_link_libraries(mesen2_android PRIVATE
     ${LOG_LIB}
     ${Z_LIB}
 )
+
+include(duckstation_build.cmake)

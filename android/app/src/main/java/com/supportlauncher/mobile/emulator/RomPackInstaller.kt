@@ -97,8 +97,18 @@ class RomPackInstaller(
                 ),
             )
             val catalog = fetchCatalog()
-            val romEntry = if (console == EmulatorConsole.FC) catalog.fcRom else catalog.sfcRom
-            val boxartEntry = if (console == EmulatorConsole.FC) catalog.fcBoxart else catalog.sfcBoxart
+            val romEntry = when (console) {
+                EmulatorConsole.FC -> catalog.fcRom
+                EmulatorConsole.SFC -> catalog.sfcRom
+                EmulatorConsole.PS -> catalog.psRom ?: throw IllegalStateException(
+                    "PS パックはまだ公開されていません。「PS ROM を追加」からファイルを取り込んでください。",
+                )
+            }
+            val boxartEntry = when (console) {
+                EmulatorConsole.FC -> catalog.fcBoxart
+                EmulatorConsole.SFC -> catalog.sfcBoxart
+                EmulatorConsole.PS -> catalog.psBoxart
+            }
 
             installSinglePack(
                 entry = romEntry,
@@ -109,14 +119,16 @@ class RomPackInstaller(
                 onProgress = onProgress,
             )
 
-            installSinglePack(
-                entry = boxartEntry,
-                destDir = EmulatorPaths.boxartsDir(filesDir, console),
-                markerFile = EmulatorPaths.boxartMarkerFile(filesDir, console),
-                label = "${console.id.uppercase()} パッケージ画像パック",
-                isSevenZ = false,
-                onProgress = onProgress,
-            )
+            if (boxartEntry != null) {
+                installSinglePack(
+                    entry = boxartEntry,
+                    destDir = EmulatorPaths.boxartsDir(filesDir, console),
+                    markerFile = EmulatorPaths.boxartMarkerFile(filesDir, console),
+                    label = "${console.id.uppercase()} パッケージ画像パック",
+                    isSevenZ = false,
+                    onProgress = onProgress,
+                )
+            }
 
             onProgress(
                 PackInstallProgress(

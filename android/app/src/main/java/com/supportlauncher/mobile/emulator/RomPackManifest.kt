@@ -16,6 +16,8 @@ data class RomPackCatalog(
     val fcBoxart: RomPackEntry,
     val sfcRom: RomPackEntry,
     val sfcBoxart: RomPackEntry,
+    val psRom: RomPackEntry? = null,
+    val psBoxart: RomPackEntry? = null,
 )
 
 object RomPackManifest {
@@ -66,6 +68,24 @@ object RomPackManifest {
             fcBoxart = parseEntry(root.optJSONObject("boxartPack"), FALLBACK_CATALOG.fcBoxart),
             sfcRom = parseEntry(root.optJSONObject("sfcRomPack"), FALLBACK_CATALOG.sfcRom),
             sfcBoxart = parseEntry(root.optJSONObject("sfcBoxartPack"), FALLBACK_CATALOG.sfcBoxart),
+            psRom = parseOptionalEntry(root.optJSONObject("psRomPack"), EmulatorConsole.PS),
+            psBoxart = parseOptionalEntry(root.optJSONObject("psBoxartPack"), EmulatorConsole.PS),
+        )
+    }
+
+    private fun parseOptionalEntry(obj: JSONObject?, defaultConsole: EmulatorConsole): RomPackEntry? {
+        if (obj == null) return null
+        val fileId = obj.optString("fileId").trim()
+        val sha256 = obj.optString("sha256").trim().lowercase()
+        val fileName = obj.optString("fileName").trim()
+        if (fileId.isEmpty() || sha256.isEmpty() || fileName.isEmpty()) return null
+        return RomPackEntry(
+            fileName = fileName,
+            fileId = fileId,
+            sha256 = sha256,
+            size = obj.optLong("size", 0L).coerceAtLeast(0L),
+            count = obj.optInt("count", 0).coerceAtLeast(0),
+            console = EmulatorConsole.fromId(obj.optString("console")) ?: defaultConsole,
         )
     }
 
