@@ -63,6 +63,7 @@ type PacksMetaMap = Record<GameConsole, PackMetaRecord>;
 const EMPTY_PACKS_META: PacksMetaMap = {
   fc: { romSha256: "", boxartSha256: "" },
   sfc: { romSha256: "", boxartSha256: "" },
+  ps: { romSha256: "", boxartSha256: "" },
 };
 
 function requestToPromise<T>(req: IDBRequest<T>): Promise<T> {
@@ -148,6 +149,10 @@ export class WebGamesLibraryDb {
       sfc: {
         romSha256: raw.sfc?.romSha256 ?? "",
         boxartSha256: raw.sfc?.boxartSha256 ?? "",
+      },
+      ps: {
+        romSha256: raw.ps?.romSha256 ?? "",
+        boxartSha256: raw.ps?.boxartSha256 ?? "",
       },
     };
   }
@@ -394,24 +399,32 @@ export class WebGamesLibraryDb {
         romSha256: packsMetaRaw?.sfc?.romSha256 ?? "",
         boxartSha256: packsMetaRaw?.sfc?.boxartSha256 ?? "",
       },
+      ps: {
+        romSha256: packsMetaRaw?.ps?.romSha256 ?? "",
+        boxartSha256: packsMetaRaw?.ps?.boxartSha256 ?? "",
+      },
     };
 
     const boxartMap = new Map<string, StoredBoxartRecord>();
     let fcBoxartCount = 0;
     let sfcBoxartCount = 0;
+    let psBoxartCount = 0;
     for (const art of boxartRecords) {
       boxartMap.set(art.key, art);
       if (art.console === "fc") fcBoxartCount += 1;
       else if (art.console === "sfc") sfcBoxartCount += 1;
+      else if (art.console === "ps") psBoxartCount += 1;
     }
 
     let fcRomCount = 0;
     let sfcRomCount = 0;
+    let psRomCount = 0;
     const roms: RomEntry[] = [];
 
     for (const rec of romRecords) {
       if (rec.console === "fc") fcRomCount += 1;
       else if (rec.console === "sfc") sfcRomCount += 1;
+      else if (rec.console === "ps") psRomCount += 1;
 
       const stem = fileStem(rec.fileName);
       const artKey = `${rec.console}/${stem}`;
@@ -455,6 +468,12 @@ export class WebGamesLibraryDb {
           romCount: sfcRomCount,
           boxartCount: sfcBoxartCount,
           sha256: packsMeta.sfc.romSha256,
+        },
+        ps: {
+          installed: psRomCount > 0,
+          romCount: psRomCount,
+          boxartCount: psBoxartCount,
+          sha256: packsMeta.ps.romSha256,
         },
       },
       roms,
