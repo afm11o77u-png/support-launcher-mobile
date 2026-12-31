@@ -12,7 +12,10 @@ if(NOT EXISTS "${ZSTD_DIR}/lib/zstd.h")
 endif()
 
 file(GLOB DS_COMMON_SRC CONFIGURE_DEPENDS "${DS_DIR}/src/common/*.cpp")
-list(REMOVE_ITEM DS_COMMON_SRC "${DS_DIR}/src/common/crash_handler.cpp")
+list(REMOVE_ITEM DS_COMMON_SRC
+    "${DS_DIR}/src/common/crash_handler.cpp"
+    "${DS_DIR}/src/common/log.cpp"
+)
 list(APPEND DS_COMMON_SRC "${DS_DIR}/src/common/thirdparty/SmallVector.cpp")
 
 set(DS_UTIL_SRC

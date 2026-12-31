@@ -1,5 +1,7 @@
 #include "common/crash_handler.h"
 #include "common/error.h"
+#include "common/log.h"
+#include <android/log.h>
 #include "core/achievements.h"
 #include "core/fullscreen_ui.h"
 #include "core/gpu.h"
@@ -24,6 +26,55 @@ void SetWriteDirectory(std::string_view) {}
 void WriteDumpForCaller() {}
 void CrashSignalHandler(int, siginfo_t*, void*) {}
 } // namespace CrashHandler
+
+namespace Log {
+static LOGLEVEL s_log_level = LOGLEVEL_INFO;
+static bool s_debug_output = false;
+
+void RegisterCallback(CallbackFunctionType, void*) {}
+void UnregisterCallback(CallbackFunctionType, void*) {}
+float GetCurrentMessageTime() { return 0.0f; }
+bool IsConsoleOutputEnabled() { return false; }
+void SetConsoleOutputParams(bool, bool) {}
+bool IsDebugOutputEnabled() { return s_debug_output; }
+void SetDebugOutputParams(bool enabled) { s_debug_output = enabled; }
+void SetFileOutputParams(bool, const char*, bool) {}
+LOGLEVEL GetLogLevel() { return s_log_level; }
+bool IsLogVisible(LOGLEVEL level, const char*) { return level <= s_log_level; }
+void SetLogLevel(LOGLEVEL level) { s_log_level = level; }
+void SetLogFilter(std::string_view) {}
+
+void Write(const char* channelName, LOGLEVEL level, std::string_view message)
+{
+  if (level > s_log_level)
+    return;
+  const int prio = (level == LOGLEVEL_ERROR) ? ANDROID_LOG_ERROR :
+                   (level == LOGLEVEL_WARNING) ? ANDROID_LOG_WARN : ANDROID_LOG_INFO;
+  __android_log_print(prio, channelName ? channelName : "DuckStation", "%.*s",
+                      static_cast<int>(message.size()), message.data());
+}
+
+void Write(const char* channelName, const char*, LOGLEVEL level, std::string_view message)
+{
+  Write(channelName, level, message);
+}
+
+void WriteFmtArgs(const char* channelName, LOGLEVEL level, fmt::string_view fmt, fmt::format_args args)
+{
+  if (level > s_log_level)
+    return;
+  fmt::memory_buffer buf;
+  fmt::vformat_to(std::back_inserter(buf), fmt, args);
+  Write(channelName, level, std::string_view(buf.data(), buf.size()));
+}
+
+void WriteFmtArgs(const char* channelName, const char* functionName, LOGLEVEL level, fmt::string_view fmt,
+                  fmt::format_args args)
+{
+  (void)functionName;
+  WriteFmtArgs(channelName, level, fmt, args);
+}
+} // namespace Log
 
 void GPUDevice::RenderImGui() {}
 bool GPUDevice::UpdateImGuiFontTexture() { return true; }
