@@ -81,11 +81,17 @@
                         android:layout_height="0dp"
                         android:layout_weight="1">
 
-                        <WebView
-                            android:id="@+id/youtubeBrowseWebView"
+                        <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+                            android:id="@+id/youtubeBrowseSwipeRefresh"
                             android:layout_width="match_parent"
                             android:layout_height="match_parent"
-                            android:visibility="gone" />
+                            android:visibility="gone">
+
+                            <WebView
+                                android:id="@+id/youtubeBrowseWebView"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent" />
+                        </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
                         <com.google.android.material.card.MaterialCardView
                             android:id="@+id/youtubePlayerHost"
@@ -97,10 +103,16 @@
                             app:strokeColor="@color/brand_teal_light"
                             app:strokeWidth="0dp">
 
-                            <com.supportlauncher.mobile.youtube.BackgroundAudioWebView
-                                android:id="@+id/youtubeWebView"
+                            <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+                                android:id="@+id/youtubeSwipeRefresh"
                                 android:layout_width="match_parent"
-                                android:layout_height="match_parent" />
+                                android:layout_height="match_parent">
+
+                                <com.supportlauncher.mobile.youtube.BackgroundAudioWebView
+                                    android:id="@+id/youtubeWebView"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="match_parent" />
+                            </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
                             <FrameLayout
                                 android:id="@+id/miniPlayerControls"

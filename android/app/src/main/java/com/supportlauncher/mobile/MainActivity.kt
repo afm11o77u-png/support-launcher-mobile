@@ -26,6 +26,7 @@ import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -42,6 +43,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.webkit.WebViewAssetLoader
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
@@ -77,6 +79,7 @@ import com.supportlauncher.mobile.youtube.LandscapeModeEvaluator
 import com.supportlauncher.mobile.youtube.MediaPlaybackService
 import com.supportlauncher.mobile.youtube.MiniPlayerEvaluator
 import com.supportlauncher.mobile.youtube.PictureInPictureEvaluator
+import com.supportlauncher.mobile.youtube.PullToRefreshEvaluator
 import com.supportlauncher.mobile.youtube.YouTubeJsObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -178,6 +181,12 @@ class MainActivity : AppCompatActivity() {
     private val overlayHandler = Handler(Looper.getMainLooper())
     private val dimOverlayRunnable = Runnable {
         binding.landscapeOverlayControls.animate().alpha(0.25f).setDuration(300).start()
+    }
+    private val youtubeRefreshTimeoutRunnable = Runnable {
+        binding.youtubeSwipeRefresh.isRefreshing = false
+    }
+    private val youtubeBrowseRefreshTimeoutRunnable = Runnable {
+        binding.youtubeBrowseSwipeRefresh.isRefreshing = false
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -288,17 +297,18 @@ class MainActivity : AppCompatActivity() {
             binding.resumePopupCard.visibility = View.GONE
             binding.mainLayout.setPadding(0, 0, 0, 0)
             if (isMiniPlayer) {
-                binding.youtubeBrowseWebView.visibility = View.GONE
+                binding.youtubeBrowseSwipeRefresh.visibility = View.GONE
                 binding.miniPlayerControls.visibility = View.GONE
                 applyPlayerHostLayout(mini = false)
             }
         } else if (isMiniPlayer) {
-            binding.youtubeBrowseWebView.visibility = View.VISIBLE
+            binding.youtubeBrowseSwipeRefresh.visibility = View.VISIBLE
             binding.miniPlayerControls.visibility = View.VISIBLE
             applyPlayerHostLayout(mini = true)
             updateMiniPlayerPlayPauseIcon()
         }
         updateLandscapeViewingMode()
+        updateYoutubePullToRefreshEnabled()
         binding.youtubeWebView.post {
             if (!isDestroyed && !isFinishing) {
                 binding.youtubeWebView.evaluateJavascript(
@@ -317,6 +327,8 @@ class MainActivity : AppCompatActivity() {
         MediaPlaybackService.onStopActionListener = null
         stopMediaPlaybackService()
         overlayHandler.removeCallbacks(dimOverlayRunnable)
+        overlayHandler.removeCallbacks(youtubeRefreshTimeoutRunnable)
+        overlayHandler.removeCallbacks(youtubeBrowseRefreshTimeoutRunnable)
         super.onDestroy()
     }
 
@@ -367,6 +379,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         wv.addJavascriptInterface(YouTubeNativeBridge(), "YouTubeNativeBridge")
+        configureYoutubeSwipeRefresh(
+            swipeRefresh = binding.youtubeSwipeRefresh,
+            webView = wv,
+            timeoutRunnable = youtubeRefreshTimeoutRunnable,
+            isBrowseOverlay = false,
+        )
 
         wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -384,11 +402,15 @@ class MainActivity : AppCompatActivity() {
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
                 recordBrowseUrlIfApplicable(url)
+                updateYoutubePullToRefreshEnabled()
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                overlayHandler.removeCallbacks(youtubeRefreshTimeoutRunnable)
+                binding.youtubeSwipeRefresh.isRefreshing = false
                 recordBrowseUrlIfApplicable(url)
+                updateYoutubePullToRefreshEnabled()
                 view?.evaluateJavascript(
                     YouTubeJsObserver.backgroundPlaybackScript(prefs.backgroundPlaybackEnabled),
                     null,
@@ -401,6 +423,18 @@ class MainActivity : AppCompatActivity() {
                 if (seekTarget != null && url != null && YouTubeUrlParser.extractVideoId(url) == seekTarget.videoId) {
                     view?.evaluateJavascript(YouTubeJsObserver.seekScript(seekTarget.videoId, seekTarget.positionSeconds), null)
                     pendingResumeSeek = null
+                }
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?,
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    overlayHandler.removeCallbacks(youtubeRefreshTimeoutRunnable)
+                    binding.youtubeSwipeRefresh.isRefreshing = false
                 }
             }
         }
@@ -423,6 +457,7 @@ class MainActivity : AppCompatActivity() {
                 binding.fullscreenContainer.visibility = View.VISIBLE
                 binding.mainLayout.visibility = View.GONE
                 updateLandscapeViewingMode()
+                updateYoutubePullToRefreshEnabled()
                 updateKeepScreenOn()
                 updateBackgroundPlaybackState()
                 updatePictureInPictureParams()
@@ -436,6 +471,7 @@ class MainActivity : AppCompatActivity() {
                 customViewCallback?.onCustomViewHidden()
                 customViewCallback = null
                 updateLandscapeViewingMode()
+                updateYoutubePullToRefreshEnabled()
                 updateKeepScreenOn()
                 updateBackgroundPlaybackState()
                 updatePictureInPictureParams()
@@ -458,6 +494,13 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         }
+
+        configureYoutubeSwipeRefresh(
+            swipeRefresh = binding.youtubeBrowseSwipeRefresh,
+            webView = wv,
+            timeoutRunnable = youtubeBrowseRefreshTimeoutRunnable,
+            isBrowseOverlay = true,
+        )
 
         wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -482,7 +525,10 @@ class MainActivity : AppCompatActivity() {
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
                 val target = url.orEmpty()
-                if (target.isBlank() || !YouTubeUrlParser.isYouTubeHost(target)) return
+                if (target.isBlank() || !YouTubeUrlParser.isYouTubeHost(target)) {
+                    updateYoutubePullToRefreshEnabled()
+                    return
+                }
                 if (YouTubeUrlParser.extractVideoId(target) != null) {
                     if (isMiniPlayer) {
                         if (view?.canGoBack() == true) {
@@ -492,6 +538,26 @@ class MainActivity : AppCompatActivity() {
                     }
                 } else {
                     lastBrowseUrl = target
+                }
+                updateYoutubePullToRefreshEnabled()
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                overlayHandler.removeCallbacks(youtubeBrowseRefreshTimeoutRunnable)
+                binding.youtubeBrowseSwipeRefresh.isRefreshing = false
+                updateYoutubePullToRefreshEnabled()
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?,
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    overlayHandler.removeCallbacks(youtubeBrowseRefreshTimeoutRunnable)
+                    binding.youtubeBrowseSwipeRefresh.isRefreshing = false
                 }
             }
         }
@@ -1368,6 +1434,7 @@ class MainActivity : AppCompatActivity() {
                 currentPaused = paused
                 currentUrl = url
                 recordBrowseUrlIfApplicable(url)
+                updateYoutubePullToRefreshEnabled()
                 if (isMiniPlayer) {
                     updateMiniPlayerPlayPauseIcon()
                 }
@@ -1639,7 +1706,7 @@ class MainActivity : AppCompatActivity() {
         updateMiniPlayerPlayPauseIcon()
         binding.resumePopupCard.visibility = View.GONE
 
-        binding.youtubeBrowseWebView.visibility = View.VISIBLE
+        binding.youtubeBrowseSwipeRefresh.visibility = View.VISIBLE
         val targetUrl = lastBrowseUrl.ifBlank { DEFAULT_YOUTUBE_URL }
         val currentBrowseUrl = binding.youtubeBrowseWebView.url
         if (currentBrowseUrl.isNullOrBlank() || currentBrowseUrl != targetUrl) {
@@ -1647,6 +1714,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         updateLandscapeViewingMode()
+        updateYoutubePullToRefreshEnabled()
         binding.youtubeWebView.post {
             if (!isDestroyed && !isFinishing) {
                 binding.youtubeWebView.evaluateJavascript(
@@ -1660,7 +1728,9 @@ class MainActivity : AppCompatActivity() {
     private fun exitMiniPlayer() {
         if (!isMiniPlayer) return
         isMiniPlayer = false
-        binding.youtubeBrowseWebView.visibility = View.GONE
+        binding.youtubeBrowseSwipeRefresh.visibility = View.GONE
+        binding.youtubeBrowseSwipeRefresh.isRefreshing = false
+        overlayHandler.removeCallbacks(youtubeBrowseRefreshTimeoutRunnable)
         binding.miniPlayerControls.visibility = View.GONE
         applyPlayerHostLayout(mini = false)
         binding.resumePopupCard.visibility = if (pendingResumeCandidate != null && !isInPictureInPictureMode) {
@@ -1669,6 +1739,7 @@ class MainActivity : AppCompatActivity() {
             View.GONE
         }
         updateLandscapeViewingMode()
+        updateYoutubePullToRefreshEnabled()
         binding.youtubeWebView.post {
             if (!isDestroyed && !isFinishing) {
                 binding.youtubeWebView.evaluateJavascript(
@@ -1747,6 +1818,58 @@ class MainActivity : AppCompatActivity() {
         binding.youtubePlayerHost.layoutParams = lp
     }
 
+    private fun configureYoutubeSwipeRefresh(
+        swipeRefresh: SwipeRefreshLayout,
+        webView: WebView,
+        timeoutRunnable: Runnable,
+        isBrowseOverlay: Boolean,
+    ) {
+        swipeRefresh.setColorSchemeResources(R.color.brand_teal_light)
+        swipeRefresh.setProgressBackgroundColorSchemeResource(R.color.surface_card)
+        swipeRefresh.setOnChildScrollUpCallback { _, _ ->
+            if (isBrowseOverlay && !isMiniPlayer) return@setOnChildScrollUpCallback true
+            !PullToRefreshEvaluator.canStartPullToRefresh(
+                url = webView.url,
+                scrollY = webView.scrollY,
+                canScrollUp = webView.canScrollVertically(-1),
+                isFullscreen = customView != null,
+                isInPip = isInPictureInPictureMode,
+                isMiniPlayer = if (isBrowseOverlay) false else isMiniPlayer,
+            )
+        }
+        swipeRefresh.setOnRefreshListener {
+            val allowed = (!isBrowseOverlay || isMiniPlayer) &&
+                PullToRefreshEvaluator.isPullToRefreshEnabled(
+                    url = webView.url,
+                    isFullscreen = customView != null,
+                    isInPip = isInPictureInPictureMode,
+                    isMiniPlayer = if (isBrowseOverlay) false else isMiniPlayer,
+                )
+            if (!allowed) {
+                swipeRefresh.isRefreshing = false
+                return@setOnRefreshListener
+            }
+            overlayHandler.removeCallbacks(timeoutRunnable)
+            overlayHandler.postDelayed(timeoutRunnable, YOUTUBE_REFRESH_TIMEOUT_MS)
+            webView.reload()
+        }
+    }
+
+    private fun updateYoutubePullToRefreshEnabled() {
+        binding.youtubeSwipeRefresh.isEnabled = PullToRefreshEvaluator.isPullToRefreshEnabled(
+            url = binding.youtubeWebView.url,
+            isFullscreen = customView != null,
+            isInPip = isInPictureInPictureMode,
+            isMiniPlayer = isMiniPlayer,
+        )
+        binding.youtubeBrowseSwipeRefresh.isEnabled = isMiniPlayer && PullToRefreshEvaluator.isPullToRefreshEnabled(
+            url = binding.youtubeBrowseWebView.url,
+            isFullscreen = customView != null,
+            isInPip = isInPictureInPictureMode,
+            isMiniPlayer = false,
+        )
+    }
+
     private fun dpToPx(dp: Float): Int {
         return (dp * resources.displayMetrics.density).toInt()
     }
@@ -1755,5 +1878,6 @@ class MainActivity : AppCompatActivity() {
         private const val DEFAULT_YOUTUBE_URL = "https://m.youtube.com/"
         private const val ACTION_PIP_TOGGLE_PLAY = "com.supportlauncher.mobile.ACTION_PIP_TOGGLE_PLAY"
         private const val REQUEST_CODE_PIP_TOGGLE = 1001
+        private const val YOUTUBE_REFRESH_TIMEOUT_MS = 15_000L
     }
 }
