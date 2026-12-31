@@ -28,6 +28,9 @@ fi
 
 echo "Fetched DuckStation ($ACTUAL_COMMIT) into $DEST_DIR"
 
+# Fix upstream Android logPriority[LOGLEVEL_COUNT] array size mismatch in src/common/log.cpp
+sed -i '/\/\/ PERF$/d; /\/\/ PROFILE$/d' "$DEST_DIR/src/common/log.cpp"
+
 RES_DEST="android/app/src/main/assets/duckstation/resources"
 mkdir -p "$RES_DEST"
 cp -f "$DEST_DIR/data/resources/gamedb.yaml" "$RES_DEST/gamedb.yaml"
