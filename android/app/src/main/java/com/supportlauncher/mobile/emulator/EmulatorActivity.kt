@@ -75,6 +75,7 @@ class EmulatorActivity : AppCompatActivity() {
     private var activeAxisDpadKeys = emptySet<Int>()
     private var activeHatDpadKeys = emptySet<Int>()
     private var isExiting = false
+    private var launchSramSha256: String? = null
     private val fpsHandler = Handler(Looper.getMainLooper())
     private val fpsUpdateRunnable = object : Runnable {
         override fun run() {
@@ -345,12 +346,17 @@ class EmulatorActivity : AppCompatActivity() {
     }
 
     private fun setupRetroView(coreFile: File, systemDir: File) {
+        val initialSramBytes = if (sramFile.isFile) runCatching { sramFile.readBytes() }.getOrNull() else null
+        launchSramSha256 = initialSramBytes
+            ?.takeIf { !EmulatorSaveSyncLogic.isBlankSaveBytes(it) }
+            ?.let { EmulatorSaveSyncLogic.computeSha256Hex(it) }
+
         val data = GLRetroViewData(this).apply {
             coreFilePath = coreFile.absolutePath
             gameFilePath = romFile.absolutePath
             systemDirectory = systemDir.absolutePath
             savesDirectory = EmulatorPaths.savesDir(filesDir, console).absolutePath
-            saveRAMState = if (sramFile.isFile) runCatching { sramFile.readBytes() }.getOrNull() else null
+            saveRAMState = initialSramBytes
             shader = shaderFromMode(prefs.shaderMode)
             preferLowLatencyAudio = true
             rumbleEventsEnabled = true
@@ -536,16 +542,26 @@ class EmulatorActivity : AppCompatActivity() {
 
     private fun saveSram() {
         if (!::retroView.isInitialized) return
-        val saved = runCatching {
-            val bytes = retroView.serializeSRAM()
-            if (bytes.isNotEmpty()) {
-                writeSramAtomically(sramFile, bytes)
-                true
-            } else {
-                false
+        val bytes = runCatching {
+            retroView.serializeSRAM()
+        }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return
+
+        val shouldUpload = EmulatorSaveSyncLogic.shouldTriggerUploadOnExitOrPause(
+            launchSha256 = launchSramSha256,
+            currentBytes = bytes,
+        )
+
+        val isBlank = EmulatorSaveSyncLogic.isBlankSaveBytes(bytes)
+        if (!isBlank) {
+            val currentSha256 = EmulatorSaveSyncLogic.computeSha256Hex(bytes)
+            val existingBytes = if (sramFile.isFile) runCatching { sramFile.readBytes() }.getOrNull() else null
+            val existingSha256 = existingBytes?.takeIf { it.isNotEmpty() }?.let { EmulatorSaveSyncLogic.computeSha256Hex(it) }
+            if (existingSha256 != currentSha256) {
+                runCatching { writeSramAtomically(sramFile, bytes) }
             }
-        }.getOrDefault(false)
-        if (saved && EmulatorSaveSyncLogic.isSyncableRom(console, romFileName)) {
+        }
+
+        if (shouldUpload && EmulatorSaveSyncLogic.isSyncableRom(console, romFileName)) {
             runCatching {
                 if (SecurePrefs(this).isSignedIn()) {
                     SaveSyncTriggerReceiver.triggerUpload(this, console, romFileName)

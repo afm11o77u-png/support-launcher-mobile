@@ -54,7 +54,7 @@ class EmulatorSaveSyncManager(
         }
 
         val bytes = drive.downloadSaveBytes(folder, console.id, remoteName) ?: return false
-        if (bytes.isEmpty()) return false
+        if (EmulatorSaveSyncLogic.isBlankSaveBytes(bytes)) return false
 
         currentCoroutineContext().ensureActive()
 
@@ -178,7 +178,7 @@ class EmulatorSaveSyncManager(
                 when (EmulatorSaveSyncLogic.decideBidirectionalAction(localInfo, remoteEntry)) {
                     SaveSyncAction.DOWNLOAD -> {
                         val bytes = drive.downloadSaveBytes(folder, console.id, targetName)
-                        if (bytes != null && bytes.isNotEmpty()) {
+                        if (bytes != null && !EmulatorSaveSyncLogic.isBlankSaveBytes(bytes)) {
                             EmulatorSaveSyncLogic.backupLocalSaveBeforeReplace(
                                 sramFile = sramFile,
                                 backupDir = EmulatorPaths.saveSyncBackupDir(filesDir),
@@ -191,27 +191,17 @@ class EmulatorSaveSyncManager(
                             }
                             downloaded++
                             Log.i(TAG, "syncAllSaves downloaded: ${console.id}/$targetName (${bytes.size} bytes)")
+                        } else if (bytes != null && localRead != null) {
+                            index = uploadSaveEntry(folder, index, localRead.first, localRead.second)
+                            indexDirty = true
+                            uploaded++
+                            Log.i(TAG, "syncAllSaves uploaded over blank remote: ${console.id}/${localRead.first.name} (${localRead.second.size} bytes)")
                         }
                     }
                     SaveSyncAction.UPLOAD -> {
                         val bytes = localRead!!.second
                         val info = localRead.first
-                        drive.uploadSaveBytes(folder, console.id, info.name, bytes)
-                        val updatedAtIso = Instant.ofEpochMilli(
-                            info.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
-                        ).toString()
-                        index = EmulatorSaveSyncLogic.upsertEntry(
-                            index = index,
-                            entry = SaveIndexEntry(
-                                console = console.id,
-                                name = info.name,
-                                sha256 = info.sha256,
-                                size = info.size,
-                                updatedAt = updatedAtIso,
-                                device = EmulatorSaveSyncLogic.DEVICE_ANDROID,
-                            ),
-                            nowIso = Instant.now().toString(),
-                        )
+                        index = uploadSaveEntry(folder, index, info, bytes)
                         indexDirty = true
                         uploaded++
                         Log.i(TAG, "syncAllSaves uploaded: ${console.id}/${info.name} (${bytes.size} bytes)")
@@ -226,6 +216,30 @@ class EmulatorSaveSyncManager(
         }
         Log.i(TAG, "syncAllSaves completed: uploaded=$uploaded downloaded=$downloaded")
         return SaveSyncBatchResult(uploaded = uploaded, downloaded = downloaded)
+    }
+
+    private suspend fun uploadSaveEntry(
+        folder: String,
+        index: SaveIndexDocument,
+        info: LocalSaveInfo,
+        bytes: ByteArray,
+    ): SaveIndexDocument {
+        drive.uploadSaveBytes(folder, info.console, info.name, bytes)
+        val updatedAtIso = Instant.ofEpochMilli(
+            info.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+        ).toString()
+        return EmulatorSaveSyncLogic.upsertEntry(
+            index = index,
+            entry = SaveIndexEntry(
+                console = info.console,
+                name = info.name,
+                sha256 = info.sha256,
+                size = info.size,
+                updatedAt = updatedAtIso,
+                device = EmulatorSaveSyncLogic.DEVICE_ANDROID,
+            ),
+            nowIso = Instant.now().toString(),
+        )
     }
 
     companion object {

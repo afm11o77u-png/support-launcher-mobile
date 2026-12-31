@@ -217,4 +217,81 @@ class EmulatorSaveSyncLogicTest {
         assertTrue(msg500.contains("500"))
         assertTrue(!msg500.contains('\n'))
     }
+
+    @Test
+    fun uniformByteSavesAreTreatedAsBlankAndNeverUploaded() {
+        val savesDir = tempFolder.newFolder("saves_uniform")
+        val allZero = ByteArray(8192) { 0x00 }
+        val allFf = ByteArray(8192) { 0xFF.toByte() }
+        val allPattern = ByteArray(4096) { 0x5A }
+        val realSave = ByteArray(8192) { 0x00 }.apply { this[1024] = 0x01 }
+
+        assertTrue(EmulatorSaveSyncLogic.isBlankSaveBytes(ByteArray(0)))
+        assertTrue(EmulatorSaveSyncLogic.isBlankSaveBytes(allZero))
+        assertTrue(EmulatorSaveSyncLogic.isBlankSaveBytes(allFf))
+        assertTrue(EmulatorSaveSyncLogic.isBlankSaveBytes(allPattern))
+        assertFalse(EmulatorSaveSyncLogic.isBlankSaveBytes(realSave))
+
+        val zeroFile = File(savesDir, "Zero.srm").apply { writeBytes(allZero) }
+        val ffFile = File(savesDir, "Ff.srm").apply { writeBytes(allFf) }
+        val realFile = File(savesDir, "Real.srm").apply { writeBytes(realSave) }
+
+        assertNull(EmulatorSaveSyncLogic.readNonEmptyLocalSave(zeroFile, EmulatorConsole.FC))
+        assertNull(EmulatorSaveSyncLogic.readNonEmptyLocalSave(ffFile, EmulatorConsole.SFC))
+        assertNotNull(EmulatorSaveSyncLogic.readNonEmptyLocalSave(realFile, EmulatorConsole.SFC))
+    }
+
+    @Test
+    fun localMissingOrBlankDownloadsFromDriveRegardlessOfUpdatedAt() {
+        val savesDir = tempFolder.newFolder("saves_blank_local")
+        val blankLocalFile = File(savesDir, "Game.srm").apply {
+            writeBytes(ByteArray(8192) { 0xFF.toByte() })
+            setLastModified(Instant.parse("2026-12-31T12:00:00Z").toEpochMilli())
+        }
+        val localInfo = EmulatorSaveSyncLogic.readNonEmptyLocalSave(blankLocalFile, EmulatorConsole.FC)?.first
+        assertNull(localInfo)
+
+        val remoteOlder = SaveIndexEntry(
+            console = "fc",
+            name = "Game.srm",
+            sha256 = "abcd1234",
+            size = 8192L,
+            updatedAt = "2020-01-01T00:00:00Z",
+            device = "pc",
+        )
+        val remoteNoTimestamp = SaveIndexEntry(
+            console = "fc",
+            name = "Game.srm",
+            sha256 = "abcd1234",
+            size = 8192L,
+            updatedAt = "",
+            device = "pc",
+        )
+
+        assertTrue(EmulatorSaveSyncLogic.shouldDownloadBeforeLaunch(localInfo, remoteOlder))
+        assertTrue(EmulatorSaveSyncLogic.shouldDownloadBeforeLaunch(localInfo, remoteNoTimestamp))
+        assertEquals(SaveSyncAction.DOWNLOAD, EmulatorSaveSyncLogic.decideBidirectionalAction(localInfo, remoteOlder))
+        assertEquals(SaveSyncAction.DOWNLOAD, EmulatorSaveSyncLogic.decideBidirectionalAction(localInfo, remoteNoTimestamp))
+    }
+
+    @Test
+    fun shouldTriggerUploadOnExitOrPause_skipsWhenUnchangedOrBlank() {
+        val initialBytes = ByteArray(8192) { 0x00 }.apply { this[0] = 0x12; this[1] = 0x34 }
+        val initialSha = EmulatorSaveSyncLogic.computeSha256Hex(initialBytes)
+        val modifiedBytes = initialBytes.copyOf().apply { this[10] = 0x7F }
+        val allZeroBytes = ByteArray(8192) { 0x00 }
+        val allFfBytes = ByteArray(8192) { 0xFF.toByte() }
+
+        // 起動時と同じ中身ならアップロードしない
+        assertFalse(EmulatorSaveSyncLogic.shouldTriggerUploadOnExitOrPause(initialSha, initialBytes))
+        // 起動時から中身が変わっていればアップロードする
+        assertTrue(EmulatorSaveSyncLogic.shouldTriggerUploadOnExitOrPause(initialSha, modifiedBytes))
+        // 起動時がセーブなしで、今回全部同じ値（空扱い）ならアップロードしない
+        assertFalse(EmulatorSaveSyncLogic.shouldTriggerUploadOnExitOrPause(null, allZeroBytes))
+        assertFalse(EmulatorSaveSyncLogic.shouldTriggerUploadOnExitOrPause(null, allFfBytes))
+        // 起動時がセーブなしで、今回空でないセーブが書かれたらアップロードする
+        assertTrue(EmulatorSaveSyncLogic.shouldTriggerUploadOnExitOrPause(null, initialBytes))
+        // 起動時にセーブがあっても、今回全部同じ値（空扱い）ならアップロードしない
+        assertFalse(EmulatorSaveSyncLogic.shouldTriggerUploadOnExitOrPause(initialSha, allZeroBytes))
+    }
 }

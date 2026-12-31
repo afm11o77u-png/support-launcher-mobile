@@ -75,10 +75,19 @@ object EmulatorSaveSyncLogic {
         return sb.toString()
     }
 
+    fun isBlankSaveBytes(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return true
+        val first = bytes[0]
+        for (i in 1 until bytes.size) {
+            if (bytes[i] != first) return false
+        }
+        return true
+    }
+
     fun readNonEmptyLocalSave(sramFile: File, console: EmulatorConsole): Pair<LocalSaveInfo, ByteArray>? {
         if (!sramFile.isFile || sramFile.length() <= 0L) return null
         val bytes = runCatching { sramFile.readBytes() }.getOrNull() ?: return null
-        if (bytes.isEmpty()) return null
+        if (isBlankSaveBytes(bytes)) return null
         val info = LocalSaveInfo(
             console = console.id,
             name = sramFile.name,
@@ -170,10 +179,17 @@ object EmulatorSaveSyncLogic {
 
     fun shouldDownloadBeforeLaunch(local: LocalSaveInfo?, remote: SaveIndexEntry?): Boolean {
         if (remote == null || remote.size <= 0L || remote.sha256.isBlank()) return false
-        val remoteUpdatedMs = parseIsoMillis(remote.updatedAt) ?: return false
         if (local == null || local.size <= 0L || local.sha256.isBlank()) return true
         if (local.sha256.equals(remote.sha256, ignoreCase = true)) return false
+        val remoteUpdatedMs = parseIsoMillis(remote.updatedAt) ?: return false
         return remoteUpdatedMs > local.updatedAtMs
+    }
+
+    fun shouldTriggerUploadOnExitOrPause(launchSha256: String?, currentBytes: ByteArray): Boolean {
+        if (isBlankSaveBytes(currentBytes)) return false
+        val currentSha256 = computeSha256Hex(currentBytes)
+        if (launchSha256.isNullOrBlank()) return true
+        return !currentSha256.equals(launchSha256, ignoreCase = true)
     }
 
     fun shouldUploadAfterSave(local: LocalSaveInfo?, remote: SaveIndexEntry?): Boolean {
