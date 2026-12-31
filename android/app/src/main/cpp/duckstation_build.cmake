@@ -60,12 +60,12 @@ list(REMOVE_ITEM DS_CORE_SRC
 file(GLOB DS_RYML_SRC CONFIGURE_DEPENDS "${DS_DIR}/dep/rapidyaml/src/*.cpp" "${DS_DIR}/dep/rapidyaml/src/c4/yml/*.cpp")
 file(GLOB DS_VIXL_SRC CONFIGURE_DEPENDS "${DS_DIR}/dep/vixl/src/*.cc" "${DS_DIR}/dep/vixl/src/aarch64/*.cc")
 file(GLOB DS_CHDR_SRC CONFIGURE_DEPENDS "${DS_DIR}/dep/libchdr/src/*.c")
-file(GLOB DS_KISSFFT_SRC CONFIGURE_DEPENDS "${DS_DIR}/dep/kissfft/src/*.c")
+file(GLOB DS_KISSFFT_SRC CONFIGURE_DEPENDS "${DS_DIR}/dep/kissfft/src/*.cpp")
 
 set(DS_DEP_SRC
     "${DS_DIR}/dep/fmt/src/format.cc"
     "${DS_DIR}/dep/fmt/src/os.cc"
-    "${DS_DIR}/dep/xxhash/xxhash.c"
+    "${DS_DIR}/dep/xxhash/src/xxhash.c"
     "${DS_DIR}/dep/lzma/src/Alloc.c"
     "${DS_DIR}/dep/lzma/src/Bra86.c"
     "${DS_DIR}/dep/lzma/src/BraIA64.c"
