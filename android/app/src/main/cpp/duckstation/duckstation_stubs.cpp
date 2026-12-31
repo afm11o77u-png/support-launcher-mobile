@@ -1,6 +1,8 @@
 #include "common/crash_handler.h"
 #include "common/error.h"
+#include "fmt/format.h"
 #include "common/log.h"
+#include "fmt/format.h"
 #include <android/log.h>
 #include "core/achievements.h"
 #include "core/fullscreen_ui.h"
@@ -63,9 +65,8 @@ void WriteFmtArgs(const char* channelName, LOGLEVEL level, fmt::string_view fmt,
 {
   if (level > s_log_level)
     return;
-  fmt::memory_buffer buf;
-  fmt::vformat_to(std::back_inserter(buf), fmt, args);
-  Write(channelName, level, std::string_view(buf.data(), buf.size()));
+  const std::string formatted = fmt::vformat(fmt, args);
+  Write(channelName, level, formatted);
 }
 
 void WriteFmtArgs(const char* channelName, const char* functionName, LOGLEVEL level, fmt::string_view fmt,
