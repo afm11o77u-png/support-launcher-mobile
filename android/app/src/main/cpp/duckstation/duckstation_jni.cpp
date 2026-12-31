@@ -119,8 +119,7 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
   EmuFolders::Resources = resources;
   EmuFolders::EnsureFoldersExist();
 
-  g_settings.Load(si);
-  g_settings.bios_search_directory = bios;
+  g_settings.Load(si, si);
   g_settings.memory_card_types[0] = MemoryCardType::PerGameTitle;
   g_settings.memory_card_types[1] = MemoryCardType::None;
   g_settings.memory_card_use_playlist_title = true;

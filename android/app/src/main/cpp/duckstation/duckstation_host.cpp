@@ -2,6 +2,8 @@
 
 #include "core/achievements.h"
 #include "core/controller.h"
+#include "core/fullscreen_ui.h"
+#include "core/game_list.h"
 #include "core/host.h"
 #include "core/settings.h"
 #include "core/system.h"
@@ -10,7 +12,9 @@
 
 #include "util/audio_stream.h"
 #include "util/gpu_device.h"
+#include "util/imgui_fullscreen.h"
 #include "util/input_manager.h"
+#include "util/platform_misc.h"
 
 #include "common/file_system.h"
 #include "common/log.h"
@@ -233,7 +237,7 @@ void Host::RequestResizeHostDisplay(s32 width, s32 height)
   (void)height;
 }
 
-void Host::RequestExitApplication(bool save_state_if_running) { (void)save_state_if_running; }
+void Host::RequestExitApplication(bool allow_confirm) { (void)allow_confirm; }
 void Host::RequestExitBigPicture() {}
 void Host::RequestSystemShutdown(bool allow_confirm, bool save_state)
 {
