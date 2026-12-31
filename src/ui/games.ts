@@ -256,7 +256,7 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
       const psCard = h("div", { class: "pack-card" });
       const psHeader = h("div", { class: "pack-head" });
       psHeader.append(
-        h("strong", { text: "PS (プレイステーション)" }),
+        h("strong", { text: "PS (プレイステーション・試験)" }),
         h("span", {
           class: psInfo.installed ? "pack-badge ok" : "pack-badge",
           text: psInfo.installed ? `導入済み (${psInfo.romCount}本)` : "未導入",
@@ -288,6 +288,15 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
       }
 
       psCard.append(psHeader, psActions);
+      packSection.append(psCard);
+    } else {
+      const psCard = h("div", { class: "pack-card" });
+      const psHeader = h("div", { class: "pack-head" });
+      psHeader.append(
+        h("strong", { text: "PS (プレイステーション・試験)" }),
+        h("span", { class: "pack-badge", text: "Android アプリのみ" }),
+      );
+      psCard.append(psHeader);
       packSection.append(psCard);
     }
   }
@@ -392,7 +401,7 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
         },
       },
       {
-        label: "PS",
+        label: isAndroid ? "PS" : "PS (Android アプリのみ)",
         active: consoleFilter === "ps",
         onClick: () => {
           consoleFilter = consoleFilter === "ps" ? "all" : "ps";
@@ -460,7 +469,15 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
 
     listSection.append(h("div", { class: "muted", text: `${filtered.length} 本のゲーム` }));
     if (!filtered.length) {
-      listSection.append(h("p", { class: "empty", text: "条件に一致するゲームがありません。" }));
+      listSection.append(
+        h("p", {
+          class: "empty",
+          text:
+            !isAndroid && consoleFilter === "ps"
+              ? "PS (プレイステーション) は Android アプリのみ対応しています。"
+              : "条件に一致するゲームがありません。",
+        }),
+      );
       return;
     }
 

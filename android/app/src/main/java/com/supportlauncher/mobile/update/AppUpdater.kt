@@ -7,11 +7,12 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.supportlauncher.mobile.BuildConfig
-import com.supportlauncher.mobile.drive.GoogleDriveClient
 import com.supportlauncher.mobile.sync.AndroidReleaseInfo
 import com.supportlauncher.mobile.sync.VersionComparator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
 import java.security.MessageDigest
 
@@ -27,25 +28,26 @@ sealed class InstallResult {
     data class Error(val message: String) : InstallResult()
 }
 
-class AppUpdater(
-    private val driveClient: GoogleDriveClient,
-    private val isSignedIn: () -> Boolean,
-) {
+class AppUpdater(private val httpClient: OkHttpClient) {
     suspend fun checkForUpdate(): UpdateCheckResult = withContext(Dispatchers.IO) {
-        if (!isSignedIn()) {
-            return@withContext UpdateCheckResult.Error("Google ドライブにサインインしてから更新を確認してください。")
-        }
         runCatching {
-            val body = driveClient.readReleaseFile(LATEST_JSON_FILE_NAME)
-                ?: return@withContext UpdateCheckResult.Error(
-                    "Google ドライブに更新情報 (${GoogleDriveClient.DEFAULT_RELEASE_ROOT_FOLDER}/${GoogleDriveClient.DEFAULT_RELEASE_SUBFOLDER}/$LATEST_JSON_FILE_NAME) が見つかりません。",
-                )
-            val release = VersionComparator.parseLatestAndroidJson(body)
-                ?: return@withContext UpdateCheckResult.Error("latest-android.json の形式が不正です。")
-            if (VersionComparator.isUpdateAvailable(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME, release)) {
-                UpdateCheckResult.Available(release)
-            } else {
-                UpdateCheckResult.UpToDate(BuildConfig.VERSION_NAME)
+            val request = Request.Builder()
+                .url(BuildConfig.LATEST_ANDROID_JSON_URL)
+                .header("Cache-Control", "no-cache")
+                .get()
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext UpdateCheckResult.Error("更新情報の取得に失敗しました (HTTP ${response.code})")
+                }
+                val body = response.body?.string().orEmpty()
+                val release = VersionComparator.parseLatestAndroidJson(body)
+                    ?: return@withContext UpdateCheckResult.Error("latest-android.json の形式が不正です。")
+                if (VersionComparator.isUpdateAvailable(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME, release)) {
+                    UpdateCheckResult.Available(release)
+                } else {
+                    UpdateCheckResult.UpToDate(BuildConfig.VERSION_NAME)
+                }
             }
         }.getOrElse { error ->
             UpdateCheckResult.Error(error.message ?: "更新確認に失敗しました。")
@@ -53,9 +55,11 @@ class AppUpdater(
     }
 
     suspend fun downloadAndInstall(context: Context, release: AndroidReleaseInfo): InstallResult = withContext(Dispatchers.IO) {
-        if (!isSignedIn()) {
-            return@withContext InstallResult.Error("Google ドライブにサインインしてからアップデートしてください。")
+        val apkUrl = release.apkUrl.trim()
+        if (apkUrl.isEmpty()) {
+            return@withContext InstallResult.Error("更新情報に APK のダウンロード URL が含まれていません。")
         }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
             withContext(Dispatchers.Main) {
                 val intent = Intent(
@@ -75,11 +79,15 @@ class AppUpdater(
 
         runCatching {
             tempApkFile.delete()
-            val targetFileName = release.fileName.ifBlank { DEFAULT_APK_FILE_NAME }
-            val downloaded = driveClient.downloadReleaseFileTo(targetFileName, tempApkFile)
-            if (!downloaded || !tempApkFile.exists()) {
-                tempApkFile.delete()
-                return@withContext InstallResult.Error("Google ドライブに APK ($targetFileName) が見つかりません。")
+            val request = Request.Builder().url(apkUrl).get().build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext InstallResult.Error("APK のダウンロードに失敗しました (HTTP ${response.code})")
+                }
+                val body = response.body ?: return@withContext InstallResult.Error("APK データが空です。")
+                tempApkFile.outputStream().use { out ->
+                    body.byteStream().copyTo(out)
+                }
             }
 
             val verificationError = verifyDownloadedApk(tempApkFile, release.sha256, release.size)
@@ -115,9 +123,6 @@ class AppUpdater(
     }
 
     companion object {
-        const val LATEST_JSON_FILE_NAME = "latest-android.json"
-        const val DEFAULT_APK_FILE_NAME = "support-launcher-mobile.apk"
-
         internal fun sha256Hex(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(64 * 1024)

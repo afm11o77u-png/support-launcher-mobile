@@ -115,21 +115,6 @@ jobs:
           EOF
           cat release-assets/latest-android.json
 
-      - name: Upload release to Google Drive
-        env:
-          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
-          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
-          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
-          APK_PATH: release-assets/support-launcher-mobile.apk
-          LATEST_JSON_PATH: release-assets/latest-android.json
-          GDRIVE_RELEASE_FOLDER: SupportLauncherMobile/releases
-        run: |
-          if [ -z "$GDRIVE_CLIENT_ID" ] || [ -z "$GDRIVE_CLIENT_SECRET" ] || [ -z "$GDRIVE_REFRESH_TOKEN" ]; then
-            echo "::warning::Google Drive OAuth secrets (GDRIVE_CLIENT_ID / GDRIVE_CLIENT_SECRET / GDRIVE_REFRESH_TOKEN) are not all set. Skipping Google Drive upload."
-            exit 0
-          fi
-          node scripts/upload-release-to-drive.mjs
-
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

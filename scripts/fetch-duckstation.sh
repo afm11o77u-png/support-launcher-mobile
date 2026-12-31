@@ -33,3 +33,13 @@ mkdir -p "$RES_DEST"
 cp -f "$DEST_DIR/data/resources/gamedb.yaml" "$RES_DEST/gamedb.yaml"
 cp -f "$DEST_DIR/data/resources/discdb.yaml" "$RES_DEST/discdb.yaml"
 echo "Copied DuckStation game/disc databases into $RES_DEST"
+
+ZSTD_TAG="v1.5.6"
+ZSTD_DIR="third_party/zstd"
+if [ ! -f "$ZSTD_DIR/lib/zstd.h" ]; then
+  rm -rf "$ZSTD_DIR"
+  git clone --depth 1 --branch "$ZSTD_TAG" https://github.com/facebook/zstd.git "$ZSTD_DIR"
+  echo "Fetched zstd ($ZSTD_TAG) into $ZSTD_DIR"
+else
+  echo "zstd ($ZSTD_TAG) already present at $ZSTD_DIR"
+fi

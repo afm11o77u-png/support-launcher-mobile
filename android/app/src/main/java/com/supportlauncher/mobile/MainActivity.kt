@@ -235,7 +235,7 @@ class MainActivity : AppCompatActivity() {
         cache = SyncCache(this)
         oauth = GoogleLoopbackOAuth(prefs, httpClient)
         drive = GoogleDriveClient(httpClient) { oauth.getValidAccessToken() }
-        updater = AppUpdater(drive) { prefs.isSignedIn() }
+        updater = AppUpdater(httpClient)
         emulatorPrefs = EmulatorPrefs(this)
         romPackInstaller = RomPackInstaller(filesDir, httpClient, drive) { prefs.isSignedIn() }
 

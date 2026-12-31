@@ -2,9 +2,13 @@
 
 get_filename_component(DS_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../.." ABSOLUTE)
 set(DS_DIR "${DS_REPO_ROOT}/third_party/duckstation")
+set(ZSTD_DIR "${DS_REPO_ROOT}/third_party/zstd")
 
 if(NOT EXISTS "${DS_DIR}/src/core/system.cpp")
     message(FATAL_ERROR "DuckStation source not found at ${DS_DIR}. Run scripts/fetch-duckstation.sh first.")
+endif()
+if(NOT EXISTS "${ZSTD_DIR}/lib/zstd.h")
+    message(FATAL_ERROR "zstd source not found at ${ZSTD_DIR}. Run scripts/fetch-duckstation.sh first.")
 endif()
 
 file(GLOB DS_COMMON_SRC CONFIGURE_DEPENDS "${DS_DIR}/src/common/*.cpp")
@@ -61,6 +65,11 @@ file(GLOB DS_RYML_SRC CONFIGURE_DEPENDS "${DS_DIR}/dep/rapidyaml/src/*.cpp" "${D
 file(GLOB DS_VIXL_SRC CONFIGURE_DEPENDS "${DS_DIR}/dep/vixl/src/*.cc" "${DS_DIR}/dep/vixl/src/aarch64/*.cc")
 file(GLOB DS_CHDR_SRC CONFIGURE_DEPENDS "${DS_DIR}/dep/libchdr/src/*.c")
 file(GLOB DS_KISSFFT_SRC CONFIGURE_DEPENDS "${DS_DIR}/dep/kissfft/src/*.cpp")
+file(GLOB DS_ZSTD_SRC CONFIGURE_DEPENDS
+    "${ZSTD_DIR}/lib/common/*.c"
+    "${ZSTD_DIR}/lib/decompress/*.c"
+    "${ZSTD_DIR}/lib/compress/*.c"
+)
 
 set(DS_DEP_SRC
     "${DS_DIR}/dep/fmt/src/format.cc"
@@ -86,6 +95,7 @@ set(DS_DEP_SRC
     ${DS_RYML_SRC}
     ${DS_KISSFFT_SRC}
     ${DS_VIXL_SRC}
+    ${DS_ZSTD_SRC}
 )
 
 add_library(duckstation_android SHARED
@@ -125,6 +135,7 @@ target_include_directories(duckstation_android PRIVATE
     "${DS_DIR}/dep/vixl/include/vixl"
     "${DS_DIR}/dep/vixl/include/vixl/aarch64"
     "${DS_DIR}/dep/vulkan/include"
+    "${ZSTD_DIR}/lib"
 )
 
 target_compile_definitions(duckstation_android PRIVATE
@@ -138,6 +149,7 @@ target_compile_definitions(duckstation_android PRIVATE
     FMT_EXCEPTIONS=0
     _7ZIP_ST=1
     HAVE_ZLIB=1
+    ZSTD_DISABLE_ASM=1
 )
 
 target_compile_options(duckstation_android PRIVATE

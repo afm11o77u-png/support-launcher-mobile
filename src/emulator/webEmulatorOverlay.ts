@@ -154,6 +154,9 @@ export class WebEmulatorOverlay {
   }
 
   async launch(rom: RomEntry, onClosed: () => void): Promise<void> {
+    if (rom.console === "ps") {
+      throw new Error("PS (プレイステーション) は Android アプリのみ対応しています。");
+    }
     // iOS Safari audio unlock inside direct user gesture call stack.
     unlockWebAudioOnGesture();
 
