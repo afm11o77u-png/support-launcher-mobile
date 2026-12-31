@@ -188,7 +188,7 @@ class GoogleLoopbackOAuth(
         const val DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
         const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
         const val DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
-        const val OAUTH_SCOPES = DRIVE_SCOPE
+        const val OAUTH_SCOPES = DRIVE_FILE_SCOPE
         private const val CLIENT_READ_TIMEOUT_MS = 5_000
 
         internal fun waitForAuthCode(

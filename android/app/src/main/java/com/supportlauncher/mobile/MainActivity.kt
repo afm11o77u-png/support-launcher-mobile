@@ -1020,15 +1020,12 @@ class MainActivity : AppCompatActivity() {
         binding.btnSignOut.visibility = if (signedIn) View.VISIBLE else View.GONE
         binding.btnSyncNow.isEnabled = signedIn && !syncing
         binding.tvAuthStatus.text = when {
-            prefs.needsReauthForDriveScope() ->
-                "セーブ同期のため権限更新が必要です。「Google サインイン」を1回だけ押し直してください。"
             signedIn -> "サインイン済み（リフレッシュトークン保持中）"
             prefs.hasCredentials() -> "未サインインです。「Google サインイン」を押してください。"
             else -> "OAuth クライアント ID とシークレットを入力してください。"
         }
         binding.tvSaveSyncStatus.text = when {
             !prefs.lastSaveSyncStatus.isNullOrBlank() -> prefs.lastSaveSyncStatus
-            prefs.needsReauthForDriveScope() -> "セーブ同期: 権限更新が必要（Google サインインをやり直してください）"
             signedIn -> "セーブ同期: 未実行"
             else -> "セーブ同期: 未サインイン"
         }

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import com.supportlauncher.mobile.auth.GoogleLoopbackOAuth
 import com.supportlauncher.mobile.sync.EmulatorSaveSyncLogic
 
 class SecurePrefs(context: Context) {
@@ -74,13 +73,6 @@ class SecurePrefs(context: Context) {
     fun hasCredentials(): Boolean = clientId.isNotBlank() && clientSecret.isNotBlank()
 
     fun isSignedIn(): Boolean = !refreshToken.isNullOrBlank() || !accessToken.isNullOrBlank()
-
-    fun hasFullDriveScope(): Boolean {
-        val scopes = grantedScopes?.split(Regex("\\s+")) ?: return false
-        return scopes.any { it == GoogleLoopbackOAuth.DRIVE_SCOPE }
-    }
-
-    fun needsReauthForDriveScope(): Boolean = isSignedIn() && !hasFullDriveScope()
 
     fun recordSaveSyncSuccess(detail: String? = null, nowMs: Long = System.currentTimeMillis()) {
         lastSaveSyncStatus = EmulatorSaveSyncLogic.formatSaveSyncSuccess(nowMs, detail)

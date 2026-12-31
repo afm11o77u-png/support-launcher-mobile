@@ -126,9 +126,9 @@ class GoogleLoopbackOAuthTest {
     }
 
     @Test
-    fun oauthScopes_includeFullDriveScope() {
+    fun oauthScopes_includeDriveFileScope() {
         val scopes = GoogleLoopbackOAuth.OAUTH_SCOPES.split(" ")
-        assertTrue(scopes.contains("https://www.googleapis.com/auth/drive"))
+        assertTrue(scopes.contains("https://www.googleapis.com/auth/drive.file"))
     }
 
     private fun sendRawHttpRequest(port: Int, rawRequest: String): String {
