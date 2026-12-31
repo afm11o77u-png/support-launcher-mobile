@@ -117,9 +117,11 @@ class GoogleLoopbackOAuth(
         }
         val refresh = responseObj.optString("refresh_token", "")
         val expiresIn = responseObj.optLong("expires_in", 3600L)
+        val grantedScope = responseObj.optString("scope", "").trim().ifBlank { OAUTH_SCOPES }
         prefs.accessToken = access
         if (refresh.isNotBlank()) prefs.refreshToken = refresh
         prefs.tokenExpiresAtMs = System.currentTimeMillis() + expiresIn * 1000L
+        prefs.grantedScopes = grantedScope
     }
 
     private fun refreshAccessToken(
@@ -142,8 +144,12 @@ class GoogleLoopbackOAuth(
         }
         if (persistRefreshedToken) {
             val expiresIn = responseObj.optLong("expires_in", 3600L)
+            val refreshedScope = responseObj.optString("scope", "").trim()
             prefs.accessToken = access
             prefs.tokenExpiresAtMs = System.currentTimeMillis() + expiresIn * 1000L
+            if (refreshedScope.isNotBlank()) {
+                prefs.grantedScopes = refreshedScope
+            }
         }
         return access
     }
@@ -179,9 +185,10 @@ class GoogleLoopbackOAuth(
     }
 
     companion object {
+        const val DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
         const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
         const val DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
-        const val OAUTH_SCOPES = "$DRIVE_FILE_SCOPE $DRIVE_READONLY_SCOPE"
+        const val OAUTH_SCOPES = DRIVE_SCOPE
         private const val CLIENT_READ_TIMEOUT_MS = 5_000
 
         internal fun waitForAuthCode(

@@ -1,5 +1,6 @@
 package com.supportlauncher.mobile.sync
 
+import android.util.Log
 import com.supportlauncher.mobile.auth.GoogleLoopbackOAuth
 import com.supportlauncher.mobile.data.SecurePrefs
 import com.supportlauncher.mobile.drive.GoogleDriveClient
@@ -12,6 +13,19 @@ import okhttp3.OkHttpClient
 import java.io.File
 import java.time.Instant
 import java.util.concurrent.TimeUnit
+
+data class SaveSyncBatchResult(
+    val uploaded: Int,
+    val downloaded: Int,
+) {
+    fun summaryDetail(): String? {
+        if (uploaded == 0 && downloaded == 0) return "変更なし"
+        val parts = mutableListOf<String>()
+        if (uploaded > 0) parts.add("↑$uploaded")
+        if (downloaded > 0) parts.add("↓$downloaded")
+        return parts.joinToString(" ")
+    }
+}
 
 class EmulatorSaveSyncManager(
     private val filesDir: File,
@@ -54,6 +68,7 @@ class EmulatorSaveSyncManager(
         if (remoteUpdatedMs != null && remoteUpdatedMs > 0L) {
             runCatching { sramFile.setLastModified(remoteUpdatedMs) }
         }
+        Log.i(TAG, "syncBeforeLaunch downloaded: ${console.id}/$remoteName (${bytes.size} bytes)")
         return true
     }
 
@@ -73,6 +88,7 @@ class EmulatorSaveSyncManager(
         val index = EmulatorSaveSyncLogic.parseIndex(existingIndexJson)
         val remoteEntry = EmulatorSaveSyncLogic.findEntry(index, console.id, localInfo.name)
         if (!EmulatorSaveSyncLogic.shouldUploadAfterSave(localInfo, remoteEntry)) {
+            Log.i(TAG, "uploadAfterSave skipped (unchanged): ${console.id}/${localInfo.name}")
             return false
         }
 
@@ -95,10 +111,126 @@ class EmulatorSaveSyncManager(
             nowIso = nowIso,
         )
         drive.writeSavesIndex(folder, EmulatorSaveSyncLogic.serializeIndex(updatedIndex))
+        Log.i(TAG, "uploadAfterSave uploaded: ${console.id}/${localInfo.name} (${bytes.size} bytes)")
         return true
     }
 
+    suspend fun syncAllSaves(): SaveSyncBatchResult {
+        if (!prefs.isSignedIn()) return SaveSyncBatchResult(uploaded = 0, downloaded = 0)
+        val folder = prefs.folderName
+        val existingIndexJson = drive.readSavesIndex(folder)
+        var index = EmulatorSaveSyncLogic.parseIndex(existingIndexJson)
+        var indexDirty = false
+        var uploaded = 0
+        var downloaded = 0
+
+        for (console in listOf(EmulatorConsole.FC, EmulatorConsole.SFC)) {
+            val savesDir = EmulatorPaths.savesDir(filesDir, console)
+            val romsDir = EmulatorPaths.romsDir(filesDir, console)
+
+            val syncableRomStems = HashSet<String>()
+            val fdsOnlyStems = HashSet<String>()
+            if (romsDir.isDirectory) {
+                val romFiles = romsDir.listFiles { f -> f.isFile } ?: emptyArray()
+                for (rom in romFiles) {
+                    val stem = rom.name.substringBeforeLast('.')
+                    if (stem.isBlank()) continue
+                    if (EmulatorSaveSyncLogic.isSyncableRom(console, rom.name)) {
+                        syncableRomStems.add(stem.lowercase())
+                    } else if (rom.name.substringAfterLast('.', "").equals("fds", ignoreCase = true)) {
+                        fdsOnlyStems.add(stem.lowercase())
+                    }
+                }
+            }
+
+            val candidateMap = LinkedHashMap<String, File>()
+            if (savesDir.isDirectory) {
+                val localSaves = savesDir.listFiles { f ->
+                    f.isFile && f.name.endsWith(".srm", ignoreCase = true)
+                } ?: emptyArray()
+                for (file in localSaves) {
+                    val stemLower = file.name.substringBeforeLast('.').lowercase()
+                    if (stemLower in fdsOnlyStems && stemLower !in syncableRomStems) {
+                        continue
+                    }
+                    candidateMap[file.name.lowercase()] = file
+                }
+            }
+
+            for (remoteEntry in index.files) {
+                if (!remoteEntry.console.equals(console.id, ignoreCase = true)) continue
+                if (!remoteEntry.name.endsWith(".srm", ignoreCase = true)) continue
+                val key = remoteEntry.name.lowercase()
+                if (key in candidateMap) continue
+                val stemLower = remoteEntry.name.substringBeforeLast('.').lowercase()
+                if (stemLower in syncableRomStems) {
+                    candidateMap[key] = File(savesDir, remoteEntry.name)
+                }
+            }
+
+            for ((_, sramFile) in candidateMap) {
+                currentCoroutineContext().ensureActive()
+                val localRead = EmulatorSaveSyncLogic.readNonEmptyLocalSave(sramFile, console)
+                val localInfo = localRead?.first
+                val remoteEntry = EmulatorSaveSyncLogic.findEntry(index, console.id, sramFile.name)
+                val targetName = remoteEntry?.name ?: sramFile.name
+
+                when (EmulatorSaveSyncLogic.decideBidirectionalAction(localInfo, remoteEntry)) {
+                    SaveSyncAction.DOWNLOAD -> {
+                        val bytes = drive.downloadSaveBytes(folder, console.id, targetName)
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            EmulatorSaveSyncLogic.backupLocalSaveBeforeReplace(
+                                sramFile = sramFile,
+                                backupDir = EmulatorPaths.saveSyncBackupDir(filesDir),
+                                console = console,
+                            )
+                            EmulatorActivity.writeSramAtomically(sramFile, bytes)
+                            val remoteUpdatedMs = EmulatorSaveSyncLogic.parseIsoMillis(remoteEntry?.updatedAt)
+                            if (remoteUpdatedMs != null && remoteUpdatedMs > 0L) {
+                                runCatching { sramFile.setLastModified(remoteUpdatedMs) }
+                            }
+                            downloaded++
+                            Log.i(TAG, "syncAllSaves downloaded: ${console.id}/$targetName (${bytes.size} bytes)")
+                        }
+                    }
+                    SaveSyncAction.UPLOAD -> {
+                        val bytes = localRead!!.second
+                        val info = localRead.first
+                        drive.uploadSaveBytes(folder, console.id, info.name, bytes)
+                        val updatedAtIso = Instant.ofEpochMilli(
+                            info.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                        ).toString()
+                        index = EmulatorSaveSyncLogic.upsertEntry(
+                            index = index,
+                            entry = SaveIndexEntry(
+                                console = console.id,
+                                name = info.name,
+                                sha256 = info.sha256,
+                                size = info.size,
+                                updatedAt = updatedAtIso,
+                                device = EmulatorSaveSyncLogic.DEVICE_ANDROID,
+                            ),
+                            nowIso = Instant.now().toString(),
+                        )
+                        indexDirty = true
+                        uploaded++
+                        Log.i(TAG, "syncAllSaves uploaded: ${console.id}/${info.name} (${bytes.size} bytes)")
+                    }
+                    SaveSyncAction.NONE -> Unit
+                }
+            }
+        }
+
+        if (indexDirty) {
+            drive.writeSavesIndex(folder, EmulatorSaveSyncLogic.serializeIndex(index))
+        }
+        Log.i(TAG, "syncAllSaves completed: uploaded=$uploaded downloaded=$downloaded")
+        return SaveSyncBatchResult(uploaded = uploaded, downloaded = downloaded)
+    }
+
     companion object {
+        private const val TAG = "SaveSync"
+
         fun create(
             filesDir: File,
             prefs: SecurePrefs,

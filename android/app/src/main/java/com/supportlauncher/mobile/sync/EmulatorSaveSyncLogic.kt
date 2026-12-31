@@ -1,5 +1,7 @@
 package com.supportlauncher.mobile.sync
 
+import com.supportlauncher.mobile.auth.OAuthException
+import com.supportlauncher.mobile.drive.DriveApiException
 import com.supportlauncher.mobile.emulator.EmulatorConsole
 import org.json.JSONArray
 import org.json.JSONObject
@@ -8,6 +10,12 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+
+enum class SaveSyncAction {
+    DOWNLOAD,
+    UPLOAD,
+    NONE,
+}
 
 data class LocalSaveInfo(
     val console: String,
@@ -39,6 +47,8 @@ object EmulatorSaveSyncLogic {
 
     private val backupTimestampFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyyMMdd-HHmmssSSS").withZone(ZoneId.systemDefault())
+    private val statusTimestampFormatter: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault())
 
     fun isSyncableRom(console: EmulatorConsole, romFileName: String): Boolean {
         val trimmed = romFileName.trim()
@@ -170,6 +180,53 @@ object EmulatorSaveSyncLogic {
         if (local == null || local.size <= 0L || local.sha256.isBlank()) return false
         if (remote == null || remote.size <= 0L || remote.sha256.isBlank()) return true
         return !local.sha256.equals(remote.sha256, ignoreCase = true)
+    }
+
+    fun decideBidirectionalAction(local: LocalSaveInfo?, remote: SaveIndexEntry?): SaveSyncAction {
+        if (shouldDownloadBeforeLaunch(local, remote)) return SaveSyncAction.DOWNLOAD
+        if (shouldUploadAfterSave(local, remote)) return SaveSyncAction.UPLOAD
+        return SaveSyncAction.NONE
+    }
+
+    fun formatSaveSyncSuccess(epochMs: Long, detail: String? = null): String {
+        val timeStr = statusTimestampFormatter.format(Instant.ofEpochMilli(epochMs))
+        return if (detail.isNullOrBlank()) {
+            "セーブ同期: 成功 ($timeStr)"
+        } else {
+            "セーブ同期: 成功 ($timeStr・$detail)"
+        }
+    }
+
+    fun formatSaveSyncError(error: Throwable): String {
+        if (error is DriveApiException) {
+            return when (error.status) {
+                401 -> "セーブ同期: 失敗 (401 再サインインが必要)"
+                403 -> "セーブ同期: 失敗 (403 権限不足・設定で再サインインしてください)"
+                else -> {
+                    val detail = extractDriveErrorMessage(error.responseBody)
+                        ?: error.message
+                        ?: "Drive API エラー"
+                    "セーブ同期: 失敗 (${error.status} ${sanitizeSingleLine(detail)})"
+                }
+            }
+        }
+        if (error is OAuthException) {
+            val detail = sanitizeSingleLine(error.message ?: "認証エラー")
+            return "セーブ同期: 失敗 ($detail)"
+        }
+        val detail = sanitizeSingleLine(error.message ?: error.javaClass.simpleName)
+        return "セーブ同期: 失敗 ($detail)"
+    }
+
+    private fun extractDriveErrorMessage(responseBody: String): String? {
+        if (responseBody.isBlank()) return null
+        val root = runCatching { JSONObject(responseBody) }.getOrNull() ?: return null
+        val err = root.optJSONObject("error") ?: return null
+        return err.optString("message", "").trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun sanitizeSingleLine(text: String): String {
+        return text.replace('\r', ' ').replace('\n', ' ').trim().take(120)
     }
 
     fun parseIsoMillis(iso: String?): Long? {

@@ -177,4 +177,44 @@ class EmulatorSaveSyncLogicTest {
         assertNotNull(sfcEntry)
         assertEquals("android", sfcEntry!!.device)
     }
+
+    @Test
+    fun decideBidirectionalAction_handlesDownloadUploadAndNoop() {
+        val local = LocalSaveInfo("sfc", "Game.srm", "aaaa", 8192L, 1_700_000_010_000L)
+        val remoteOlder = SaveIndexEntry("sfc", "Game.srm", "bbbb", 8192L, "2023-11-14T22:13:20Z", "pc")
+        val remoteNewer = SaveIndexEntry("sfc", "Game.srm", "bbbb", 8192L, "2023-11-14T22:13:40Z", "pc")
+        val remoteSame = SaveIndexEntry("sfc", "Game.srm", "aaaa", 8192L, "2023-11-14T22:13:40Z", "pc")
+
+        assertEquals(SaveSyncAction.UPLOAD, EmulatorSaveSyncLogic.decideBidirectionalAction(local, null))
+        assertEquals(SaveSyncAction.UPLOAD, EmulatorSaveSyncLogic.decideBidirectionalAction(local, remoteOlder))
+        assertEquals(SaveSyncAction.DOWNLOAD, EmulatorSaveSyncLogic.decideBidirectionalAction(null, remoteNewer))
+        assertEquals(SaveSyncAction.DOWNLOAD, EmulatorSaveSyncLogic.decideBidirectionalAction(local, remoteNewer))
+        assertEquals(SaveSyncAction.NONE, EmulatorSaveSyncLogic.decideBidirectionalAction(local, remoteSame))
+        assertEquals(SaveSyncAction.NONE, EmulatorSaveSyncLogic.decideBidirectionalAction(null, null))
+    }
+
+    @Test
+    fun formatSaveSyncError_formats403And401AndSingleLine() {
+        val err403 = com.supportlauncher.mobile.drive.DriveApiException(
+            message = "Google Drive API 403",
+            status = 403,
+            responseBody = """{"error":{"message":"Insufficient Permission"}}""",
+        )
+        val msg403 = EmulatorSaveSyncLogic.formatSaveSyncError(err403)
+        assertTrue(msg403.contains("403"))
+        assertTrue(msg403.contains("再サインイン"))
+
+        val err401 = com.supportlauncher.mobile.drive.DriveApiException("expired", 401, "")
+        val msg401 = EmulatorSaveSyncLogic.formatSaveSyncError(err401)
+        assertTrue(msg401.contains("401"))
+
+        val errOther = com.supportlauncher.mobile.drive.DriveApiException(
+            message = "Google Drive API 500",
+            status = 500,
+            responseBody = """{"error":{"message":"Backend\nError"}}""",
+        )
+        val msg500 = EmulatorSaveSyncLogic.formatSaveSyncError(errOther)
+        assertTrue(msg500.contains("500"))
+        assertTrue(!msg500.contains('\n'))
+    }
 }

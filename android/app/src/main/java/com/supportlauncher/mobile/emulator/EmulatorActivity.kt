@@ -144,16 +144,47 @@ class EmulatorActivity : AppCompatActivity() {
             val securePrefs = SecurePrefs(this)
             if (securePrefs.isSignedIn() && EmulatorSaveSyncLogic.isSyncableRom(console, romFileName)) {
                 lifecycleScope.launch {
-                    withTimeoutOrNull(PRE_LAUNCH_SYNC_TIMEOUT_MS) {
+                    val syncOutcome = withTimeoutOrNull(PRE_LAUNCH_SYNC_TIMEOUT_MS) {
                         withContext(Dispatchers.IO) {
                             runCatching {
                                 EmulatorSaveSyncManager.create(
                                     filesDir = filesDir,
                                     prefs = securePrefs,
                                     persistRefreshedToken = false,
-                                    timeoutSeconds = 3L,
+                                    timeoutSeconds = 5L,
                                 ).syncBeforeLaunch(console, romFileName, sramFile)
                             }
+                        }
+                    }
+                    when {
+                        syncOutcome == null -> {
+                            android.util.Log.w(
+                                "SaveSync",
+                                "Pre-launch download timed out (${PRE_LAUNCH_SYNC_TIMEOUT_MS}ms): ${console.id}/$romFileName",
+                            )
+                            securePrefs.recordSaveSyncFailure("セーブ同期: 失敗 (起動前ダウンロードがタイムアウト)")
+                        }
+                        syncOutcome.isFailure -> {
+                            val err = syncOutcome.exceptionOrNull()
+                            if (err is com.supportlauncher.mobile.drive.DriveApiException) {
+                                android.util.Log.e(
+                                    "SaveSync",
+                                    "Pre-launch download failed: ${console.id}/$romFileName status=${err.status} body=${err.responseBody}",
+                                    err,
+                                )
+                            } else {
+                                android.util.Log.e(
+                                    "SaveSync",
+                                    "Pre-launch download failed: ${console.id}/$romFileName error=${err?.message}",
+                                    err,
+                                )
+                            }
+                            if (err != null) {
+                                securePrefs.recordSaveSyncFailure(EmulatorSaveSyncLogic.formatSaveSyncError(err))
+                            }
+                        }
+                        syncOutcome.getOrDefault(false) -> {
+                            securePrefs.recordSaveSyncSuccess("↓1")
                         }
                     }
                     if (!isFinishing && !isDestroyed) {
@@ -856,7 +887,7 @@ class EmulatorActivity : AppCompatActivity() {
         private const val EXTRA_MESEN_SHOW_FPS = "mesen_show_fps"
         private const val EXTRA_SFC_RUN_AHEAD_FRAMES = "sfc_run_ahead_frames"
         const val EXTRA_RESULT_SFC_RUN_AHEAD_FRAMES = "result_sfc_run_ahead_frames"
-        private const val PRE_LAUNCH_SYNC_TIMEOUT_MS = 3_500L
+        private const val PRE_LAUNCH_SYNC_TIMEOUT_MS = 6_000L
 
         fun createIntent(
             context: Context,

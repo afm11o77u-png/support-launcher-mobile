@@ -1,9 +1,12 @@
 package com.supportlauncher.mobile.sync
 
 import android.content.Context
+import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.supportlauncher.mobile.auth.OAuthException
 import com.supportlauncher.mobile.data.SecurePrefs
+import com.supportlauncher.mobile.drive.DriveApiException
 import com.supportlauncher.mobile.emulator.EmulatorConsole
 import com.supportlauncher.mobile.emulator.EmulatorPaths
 
@@ -37,15 +40,34 @@ class SaveUploadWorker(
             timeoutSeconds = 30L,
         )
 
+        Log.i(TAG, "SaveUploadWorker start: console=${console.id} rom=$romFileName attempt=$runAttemptCount")
+
         return runCatching {
-            manager.uploadAfterSave(console, romFileName, sramFile)
+            val uploaded = manager.uploadAfterSave(console, romFileName, sramFile)
+            prefs.recordSaveSyncSuccess(if (uploaded) "↑1" else "変更なし")
             Result.success()
-        }.getOrElse {
-            if (runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.failure()
+        }.getOrElse { err ->
+            if (err is DriveApiException) {
+                Log.e(
+                    TAG,
+                    "SaveUploadWorker failed: console=${console.id} rom=$romFileName status=${err.status} body=${err.responseBody}",
+                    err,
+                )
+            } else {
+                Log.e(
+                    TAG,
+                    "SaveUploadWorker failed: console=${console.id} rom=$romFileName error=${err.javaClass.simpleName}: ${err.message}",
+                    err,
+                )
+            }
+            prefs.recordSaveSyncFailure(EmulatorSaveSyncLogic.formatSaveSyncError(err))
+            val nonRetryable = err is OAuthException || (err is DriveApiException && (err.status == 401 || err.status == 403))
+            if (!nonRetryable && runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.failure()
         }
     }
 
     companion object {
+        private const val TAG = "SaveSync"
         const val KEY_CONSOLE = "console"
         const val KEY_ROM_FILE_NAME = "rom_file_name"
         private const val MAX_RETRY_ATTEMPTS = 3

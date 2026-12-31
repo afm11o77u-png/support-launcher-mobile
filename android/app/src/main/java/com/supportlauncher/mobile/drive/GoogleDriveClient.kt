@@ -1,5 +1,6 @@
 package com.supportlauncher.mobile.drive
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -14,7 +15,11 @@ import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.util.UUID
 
-class DriveApiException(message: String, val status: Int) : Exception(message)
+class DriveApiException(
+    message: String,
+    val status: Int,
+    val responseBody: String = "",
+) : Exception(message)
 
 class GoogleDriveClient(
     private val httpClient: OkHttpClient,
@@ -161,11 +166,14 @@ class GoogleDriveClient(
             .build()
         httpClient.newCall(request).execute().use { response ->
             if (response.code == 401) {
-                throw DriveApiException("Google のサインインが切れました。設定画面から再サインインしてください。", 401)
+                val text = response.body?.string().orEmpty()
+                Log.e(SAVE_SYNC_LOG_TAG, "Drive API 401: GET ${request.url.encodedPath} body=$text")
+                throw DriveApiException("Google のサインインが切れました。設定画面から再サインインしてください。", 401, text)
             }
             if (!response.isSuccessful) {
                 val text = response.body?.string().orEmpty()
-                throw DriveApiException("Google Drive API ${response.code}: ${text.take(240)}", response.code)
+                Log.e(SAVE_SYNC_LOG_TAG, "Drive API ${response.code}: GET ${request.url.encodedPath} body=$text")
+                throw DriveApiException("Google Drive API ${response.code}: ${text.take(240)}", response.code, text)
             }
             return response.body?.bytes() ?: ByteArray(0)
         }
@@ -284,10 +292,12 @@ class GoogleDriveClient(
         httpClient.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (response.code == 401) {
-                throw DriveApiException("Google のサインインが切れました。設定画面から再サインインしてください。", 401)
+                Log.e(SAVE_SYNC_LOG_TAG, "Drive API 401: ${request.method} ${request.url.encodedPath} body=$text")
+                throw DriveApiException("Google のサインインが切れました。設定画面から再サインインしてください。", 401, text)
             }
             if (!response.isSuccessful) {
-                throw DriveApiException("Google Drive API ${response.code}: ${text.take(240)}", response.code)
+                Log.e(SAVE_SYNC_LOG_TAG, "Drive API ${response.code}: ${request.method} ${request.url.encodedPath} body=$text")
+                throw DriveApiException("Google Drive API ${response.code}: ${text.take(240)}", response.code, text)
             }
             return text
         }
@@ -305,6 +315,7 @@ class GoogleDriveClient(
     }
 
     companion object {
+        private const val SAVE_SYNC_LOG_TAG = "SaveSync"
         private const val FILES_ENDPOINT = "https://www.googleapis.com/drive/v3/files"
         private const val UPLOAD_ENDPOINT = "https://www.googleapis.com/upload/drive/v3/files"
     }

@@ -46,12 +46,14 @@ import androidx.webkit.WebViewAssetLoader
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import android.util.Log
 import com.supportlauncher.mobile.auth.GoogleLoopbackOAuth
 import com.supportlauncher.mobile.auth.OAuthQrConfigParser
 import com.supportlauncher.mobile.auth.OAuthQrParseResult
 import com.supportlauncher.mobile.data.SecurePrefs
 import com.supportlauncher.mobile.data.SyncCache
 import com.supportlauncher.mobile.databinding.ActivityMainBinding
+import com.supportlauncher.mobile.drive.DriveApiException
 import com.supportlauncher.mobile.drive.GoogleDriveClient
 import com.supportlauncher.mobile.emulator.EmulatorActivity
 import com.supportlauncher.mobile.emulator.EmulatorConsole
@@ -61,6 +63,8 @@ import com.supportlauncher.mobile.emulator.PackInstallProgress
 import com.supportlauncher.mobile.emulator.RomLibraryManager
 import com.supportlauncher.mobile.emulator.RomPackInstaller
 import com.supportlauncher.mobile.sync.AndroidReleaseInfo
+import com.supportlauncher.mobile.sync.EmulatorSaveSyncLogic
+import com.supportlauncher.mobile.sync.EmulatorSaveSyncManager
 import com.supportlauncher.mobile.sync.PlaybackResumeEvaluator
 import com.supportlauncher.mobile.sync.PlaybackState
 import com.supportlauncher.mobile.sync.SyncMerger
@@ -660,6 +664,10 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "サインアウトしました", Toast.LENGTH_SHORT).show()
         }
 
+        binding.btnSyncNow.setOnClickListener {
+            syncAll(silent = false)
+        }
+
         binding.btnCheckUpdate.setOnClickListener {
             checkAppUpdate(auto = false)
         }
@@ -1010,10 +1018,19 @@ class MainActivity : AppCompatActivity() {
 
         val signedIn = prefs.isSignedIn()
         binding.btnSignOut.visibility = if (signedIn) View.VISIBLE else View.GONE
+        binding.btnSyncNow.isEnabled = signedIn && !syncing
         binding.tvAuthStatus.text = when {
+            prefs.needsReauthForDriveScope() ->
+                "セーブ同期のため権限更新が必要です。「Google サインイン」を1回だけ押し直してください。"
             signedIn -> "サインイン済み（リフレッシュトークン保持中）"
             prefs.hasCredentials() -> "未サインインです。「Google サインイン」を押してください。"
             else -> "OAuth クライアント ID とシークレットを入力してください。"
+        }
+        binding.tvSaveSyncStatus.text = when {
+            !prefs.lastSaveSyncStatus.isNullOrBlank() -> prefs.lastSaveSyncStatus
+            prefs.needsReauthForDriveScope() -> "セーブ同期: 権限更新が必要（Google サインインをやり直してください）"
+            signedIn -> "セーブ同期: 未実行"
+            else -> "セーブ同期: 未サインイン"
         }
         binding.tvCurrentVersion.text = "現在のバージョン: v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})"
         val bgEnabled = prefs.backgroundPlaybackEnabled
@@ -1121,6 +1138,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         syncing = true
+        binding.btnSyncNow.isEnabled = false
         setSyncStatus("同期中…")
         val folder = prefs.folderName
         val now = Instant.now().toString()
@@ -1192,9 +1210,31 @@ class MainActivity : AppCompatActivity() {
                     }
                 }.onFailure { errors.add(it.message ?: "ゲームお気に入りの同期に失敗") }
 
+                // 6. FC / SFC in-game saves (bidirectional)
+                runCatching {
+                    val saveManager = EmulatorSaveSyncManager(
+                        filesDir = filesDir,
+                        prefs = prefs,
+                        drive = drive,
+                    )
+                    saveManager.syncAllSaves()
+                }.onSuccess { result ->
+                    prefs.recordSaveSyncSuccess(result.summaryDetail())
+                }.onFailure { err ->
+                    if (err is DriveApiException) {
+                        Log.e("SaveSync", "syncAll saves failed: status=${err.status} body=${err.responseBody}", err)
+                    } else {
+                        Log.e("SaveSync", "syncAll saves failed: ${err.message}", err)
+                    }
+                    val formatted = EmulatorSaveSyncLogic.formatSaveSyncError(err)
+                    prefs.recordSaveSyncFailure(formatted)
+                    errors.add(formatted)
+                }
+
                 setSyncStatus(if (errors.isEmpty()) "同期完了" else errors.first())
             } finally {
                 syncing = false
+                refreshSettingsUi()
             }
         }
     }
