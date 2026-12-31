@@ -78,6 +78,7 @@ void SaveCurrentSlot() {}
 } // namespace SaveStateSelectorUI
 
 namespace PostProcessing {
+class Shader {};
 Chain DisplayChain(Config::DISPLAY_CHAIN_SECTION);
 Chain InternalChain(Config::INTERNAL_CHAIN_SECTION);
 Chain::Chain(const char* section) : m_section(section) {}
