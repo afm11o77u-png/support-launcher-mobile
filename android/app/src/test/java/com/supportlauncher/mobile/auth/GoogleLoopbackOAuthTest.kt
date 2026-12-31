@@ -1,12 +1,20 @@
 package com.supportlauncher.mobile.auth
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.UnknownHostException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
@@ -129,6 +137,109 @@ class GoogleLoopbackOAuthTest {
     fun oauthScopes_includeDriveFileScope() {
         val scopes = GoogleLoopbackOAuth.OAUTH_SCOPES.split(" ")
         assertTrue(scopes.contains("https://www.googleapis.com/auth/drive.file"))
+    }
+
+    @Test
+    fun exchangeWithRetry_retriesIOExceptionAndSucceeds() = runBlocking {
+        var attempts = 0
+        val delays = mutableListOf<Long>()
+
+        val result = GoogleLoopbackOAuth.exchangeWithRetry(
+            maxAttempts = 4,
+            retryDelayMs = 2_000L,
+            delayFn = { delays.add(it) },
+        ) {
+            attempts++
+            if (attempts < 3) {
+                throw UnknownHostException("Unable to resolve host \"oauth2.googleapis.com\": No address associated with hostname")
+            }
+            "ok-token"
+        }
+
+        assertEquals("ok-token", result)
+        assertEquals(3, attempts)
+        assertEquals(listOf(2_000L, 2_000L), delays)
+    }
+
+    @Test
+    fun exchangeWithRetry_exhaustsRetriesAndThrowsFriendlyOAuthException() = runBlocking {
+        var attempts = 0
+        val delays = mutableListOf<Long>()
+
+        try {
+            GoogleLoopbackOAuth.exchangeWithRetry(
+                maxAttempts = 4,
+                retryDelayMs = 2_000L,
+                delayFn = { delays.add(it) },
+            ) {
+                attempts++
+                throw UnknownHostException("Unable to resolve host \"oauth2.googleapis.com\": No address associated with hostname")
+            }
+            fail("Expected OAuthException")
+        } catch (e: OAuthException) {
+            assertEquals(4, attempts)
+            assertEquals(listOf(2_000L, 2_000L, 2_000L), delays)
+            assertTrue(e.cause is UnknownHostException)
+            assertTrue(e.message?.contains("Google に接続できませんでした") == true)
+            assertFalse(e.message?.contains("Unable to resolve host") == true)
+        }
+    }
+
+    @Test
+    fun exchangeWithRetry_doesNotRetryNonRetryableOAuthException() = runBlocking {
+        var attempts = 0
+        val delays = mutableListOf<Long>()
+
+        try {
+            GoogleLoopbackOAuth.exchangeWithRetry(
+                maxAttempts = 4,
+                retryDelayMs = 2_000L,
+                delayFn = { delays.add(it) },
+            ) {
+                attempts++
+                throw OAuthException("Google 認証エラー: invalid_grant")
+            }
+            fail("Expected OAuthException")
+        } catch (e: OAuthException) {
+            assertEquals(1, attempts)
+            assertTrue(delays.isEmpty())
+            assertEquals("Google 認証エラー: invalid_grant", e.message)
+        }
+    }
+
+    @Test
+    fun awaitForeground_returnsImmediatelyWhenAlreadyResumed() = runBlocking {
+        val owner = TestLifecycleOwner(Lifecycle.State.RESUMED)
+        GoogleLoopbackOAuth.awaitForeground(owner, Dispatchers.Unconfined)
+    }
+
+    @Test
+    fun awaitForeground_waitsUntilResumed() = runBlocking {
+        val owner = TestLifecycleOwner(Lifecycle.State.CREATED)
+        val waiting = async(Dispatchers.Unconfined) {
+            GoogleLoopbackOAuth.awaitForeground(owner, Dispatchers.Unconfined)
+        }
+        assertFalse(waiting.isCompleted)
+
+        owner.moveTo(Lifecycle.State.STARTED)
+        assertFalse(waiting.isCompleted)
+
+        owner.moveTo(Lifecycle.State.RESUMED)
+        assertTrue(waiting.isCompleted)
+        waiting.await()
+    }
+
+    private class TestLifecycleOwner(initialState: Lifecycle.State) : LifecycleOwner {
+        private val registry = LifecycleRegistry.createUnsafe(this).apply {
+            currentState = initialState
+        }
+
+        override val lifecycle: Lifecycle
+            get() = registry
+
+        fun moveTo(state: Lifecycle.State) {
+            registry.currentState = state
+        }
     }
 
     private fun sendRawHttpRequest(port: Int, rawRequest: String): String {

@@ -3,9 +3,16 @@ package com.supportlauncher.mobile.auth
 import android.content.Context
 import android.net.Uri
 import android.util.Base64
+import android.util.Log
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import com.supportlauncher.mobile.data.SecurePrefs
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -18,10 +25,12 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
 import java.net.URLDecoder
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.security.SecureRandom
+import kotlin.coroutines.resume
 
-class OAuthException(message: String) : Exception(message)
+class OAuthException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 class GoogleLoopbackOAuth(
     private val prefs: SecurePrefs,
@@ -63,8 +72,16 @@ class GoogleLoopbackOAuth(
 
         val authCode = try {
             waitForAuthCode(serverSocket, expectedState)
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, "Failed while waiting for OAuth callback: ${e.javaClass.simpleName}: ${e.message}", e)
+            throw e
         } finally {
             runCatching { serverSocket.close() }
+        }
+
+        Log.i(LOG_TAG, "Authorization code received; waiting for foreground before token exchange")
+        if (context is LifecycleOwner) {
+            awaitForeground(context)
         }
 
         exchangeCodeForTokens(
@@ -94,7 +111,7 @@ class GoogleLoopbackOAuth(
     private fun waitForAuthCode(serverSocket: ServerSocket, expectedState: String): String =
         Companion.waitForAuthCode(serverSocket, expectedState)
 
-    private fun exchangeCodeForTokens(
+    private suspend fun exchangeCodeForTokens(
         clientId: String,
         clientSecret: String,
         code: String,
@@ -110,7 +127,9 @@ class GoogleLoopbackOAuth(
             .add("grant_type", "authorization_code")
             .build()
 
-        val responseObj = executeTokenRequest(body)
+        val responseObj = exchangeWithRetry {
+            executeTokenRequest(body, clearOnInvalidGrant = false, retryServerErrors = true)
+        }
         val access = responseObj.optString("access_token", "")
         if (access.isBlank()) {
             throw OAuthException("アクセストークンの取得に失敗しました。")
@@ -154,7 +173,11 @@ class GoogleLoopbackOAuth(
         return access
     }
 
-    private fun executeTokenRequest(formBody: FormBody, clearOnInvalidGrant: Boolean = true): JSONObject {
+    private fun executeTokenRequest(
+        formBody: FormBody,
+        clearOnInvalidGrant: Boolean = true,
+        retryServerErrors: Boolean = false,
+    ): JSONObject {
         val request = Request.Builder()
             .url("https://oauth2.googleapis.com/token")
             .post(formBody)
@@ -164,6 +187,9 @@ class GoogleLoopbackOAuth(
             val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
             if (!response.isSuccessful) {
                 val msg = json.optString("error_description").ifBlank { json.optString("error", "HTTP ${response.code}") }
+                if (retryServerErrors && response.code in 500..599) {
+                    throw IOException("HTTP ${response.code}: $msg")
+                }
                 if (clearOnInvalidGrant && json.optString("error") == "invalid_grant") {
                     prefs.clearTokens()
                 }
@@ -189,7 +215,87 @@ class GoogleLoopbackOAuth(
         const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
         const val DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
         const val OAUTH_SCOPES = DRIVE_FILE_SCOPE
+        private const val LOG_TAG = "OAuth"
         private const val CLIENT_READ_TIMEOUT_MS = 5_000
+        internal const val MAX_TOKEN_EXCHANGE_ATTEMPTS = 4
+        internal const val TOKEN_EXCHANGE_RETRY_DELAY_MS = 2_000L
+
+        internal suspend fun awaitForeground(
+            lifecycleOwner: LifecycleOwner,
+            mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+        ) {
+            withContext(mainDispatcher) {
+                val lifecycle = lifecycleOwner.lifecycle
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    return@withContext
+                }
+                suspendCancellableCoroutine<Unit> { cont ->
+                    val observer = object : DefaultLifecycleObserver {
+                        override fun onResume(owner: LifecycleOwner) {
+                            lifecycle.removeObserver(this)
+                            if (cont.isActive) {
+                                cont.resume(Unit)
+                            }
+                        }
+
+                        override fun onDestroy(owner: LifecycleOwner) {
+                            lifecycle.removeObserver(this)
+                            if (cont.isActive) {
+                                cont.cancel()
+                            }
+                        }
+                    }
+                    lifecycle.addObserver(observer)
+                    cont.invokeOnCancellation {
+                        lifecycle.removeObserver(observer)
+                    }
+                }
+            }
+        }
+
+        internal suspend fun <T> exchangeWithRetry(
+            maxAttempts: Int = MAX_TOKEN_EXCHANGE_ATTEMPTS,
+            retryDelayMs: Long = TOKEN_EXCHANGE_RETRY_DELAY_MS,
+            delayFn: suspend (Long) -> Unit = { delay(it) },
+            block: () -> T,
+        ): T {
+            require(maxAttempts >= 1) { "maxAttempts must be >= 1" }
+            var lastError: IOException? = null
+            for (attempt in 1..maxAttempts) {
+                try {
+                    return block()
+                } catch (e: IOException) {
+                    lastError = e
+                    Log.w(
+                        LOG_TAG,
+                        "Token exchange attempt $attempt/$maxAttempts failed: ${e.javaClass.simpleName}: ${e.message}",
+                        e,
+                    )
+                    if (attempt < maxAttempts) {
+                        delayFn(retryDelayMs)
+                    }
+                } catch (e: OAuthException) {
+                    Log.e(LOG_TAG, "Token exchange failed (non-retryable): ${e.message}", e)
+                    throw e
+                }
+            }
+            val finalError = lastError!!
+            Log.e(
+                LOG_TAG,
+                "Token exchange failed after $maxAttempts attempts: ${finalError.javaClass.simpleName}: ${finalError.message}",
+                finalError,
+            )
+            throw OAuthException(formatTokenExchangeNetworkError(finalError), finalError)
+        }
+
+        internal fun formatTokenExchangeNetworkError(error: IOException): String = when (error) {
+            is SocketTimeoutException ->
+                "Google との通信がタイムアウトしました。通信状態を確認して、もう一度サインインをお試しください。"
+            is UnknownHostException ->
+                "Google に接続できませんでした（名前解決に失敗しました）。アプリが前面にある状態で通信環境を確認し、もう一度サインインをお試しください。"
+            else ->
+                "Google との通信に失敗しました。通信環境を確認して、もう一度サインインをお試しください。"
+        }
 
         internal fun waitForAuthCode(
             serverSocket: ServerSocket,
