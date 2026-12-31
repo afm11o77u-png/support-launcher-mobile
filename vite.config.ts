@@ -1,11 +1,13 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { bundleEmulatorJsPlugin } from "./scripts/emulatorjs-vite-plugin.mjs";
 
 export default defineConfig(({ mode }) => {
   const isAndroidEmbed = mode === "android";
+  const env = loadEnv(mode, ".", "");
+  const webBasePath = env.VITE_BASE_PATH?.trim() || "/support-launcher-mobile/";
   return {
-    base: isAndroidEmbed ? "./" : "/support-launcher-mobile/",
+    base: isAndroidEmbed ? "./" : webBasePath,
     plugins: [
       ...(isAndroidEmbed ? [] : [bundleEmulatorJsPlugin()]),
       VitePWA({

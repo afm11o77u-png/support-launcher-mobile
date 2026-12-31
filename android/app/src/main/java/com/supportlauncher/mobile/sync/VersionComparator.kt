@@ -6,9 +6,12 @@ import kotlin.math.max
 data class AndroidReleaseInfo(
     val versionCode: Int,
     val versionName: String,
-    val apkUrl: String,
-    val releaseNotes: String,
-    val publishedAt: String,
+    val apkUrl: String = "",
+    val fileName: String = "",
+    val sha256: String = "",
+    val size: Long = 0L,
+    val releaseNotes: String = "",
+    val publishedAt: String = "",
 )
 
 object VersionComparator {
@@ -17,11 +20,18 @@ object VersionComparator {
         return runCatching {
             val obj = JSONObject(json)
             val apkUrl = obj.optString("apkUrl", "").trim()
-            if (apkUrl.isEmpty()) return null
+            val explicitFileName = obj.optString("fileName", "").trim()
+            val fileName = explicitFileName.ifEmpty {
+                apkUrl.substringAfterLast('/', "").substringBefore('?').trim()
+            }
+            if (fileName.isEmpty() && apkUrl.isEmpty()) return null
             AndroidReleaseInfo(
                 versionCode = obj.optInt("versionCode", 0),
                 versionName = obj.optString("versionName", "0.0.0").trim(),
                 apkUrl = apkUrl,
+                fileName = fileName,
+                sha256 = obj.optString("sha256", "").trim().lowercase(),
+                size = obj.optLong("size", 0L).coerceAtLeast(0L),
                 releaseNotes = obj.optString("releaseNotes", ""),
                 publishedAt = obj.optString("publishedAt", ""),
             )

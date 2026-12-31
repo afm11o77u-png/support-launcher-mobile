@@ -90,17 +90,37 @@ jobs:
             exit 1
           fi
           cp "$APK_SRC" release-assets/support-launcher-mobile.apk
+          APK_SHA256=$(sha256sum release-assets/support-launcher-mobile.apk | awk '{print $1}')
+          APK_SIZE=$(stat -c%s release-assets/support-launcher-mobile.apk)
           PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           cat <<EOF > release-assets/latest-android.json
           {
             "versionCode": ${{ github.run_number }},
             "versionName": "1.0.${{ github.run_number }}",
+            "fileName": "support-launcher-mobile.apk",
+            "sha256": "$APK_SHA256",
+            "size": $APK_SIZE,
             "apkUrl": "https://github.com/${{ github.repository }}/releases/latest/download/support-launcher-mobile.apk",
             "releaseNotes": "Android v1.0.${{ github.run_number }} (${{ steps.keystore.outputs.signed }} signed)",
             "publishedAt": "$PUBLISHED_AT"
           }
           EOF
           cat release-assets/latest-android.json
+
+      - name: Upload release to Google Drive
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          APK_PATH: release-assets/support-launcher-mobile.apk
+          LATEST_JSON_PATH: release-assets/latest-android.json
+          GDRIVE_RELEASE_FOLDER: SupportLauncherMobile/releases
+        run: |
+          if [ -z "$GDRIVE_CLIENT_ID" ] || [ -z "$GDRIVE_CLIENT_SECRET" ] || [ -z "$GDRIVE_REFRESH_TOKEN" ]; then
+            echo "::warning::Google Drive OAuth secrets (GDRIVE_CLIENT_ID / GDRIVE_CLIENT_SECRET / GDRIVE_REFRESH_TOKEN) are not all set. Skipping Google Drive upload."
+            exit 0
+          fi
+          node scripts/upload-release-to-drive.mjs
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

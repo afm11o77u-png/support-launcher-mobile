@@ -216,7 +216,7 @@ class MainActivity : AppCompatActivity() {
         cache = SyncCache(this)
         oauth = GoogleLoopbackOAuth(prefs, httpClient)
         drive = GoogleDriveClient(httpClient) { oauth.getValidAccessToken() }
-        updater = AppUpdater(httpClient)
+        updater = AppUpdater(drive) { prefs.isSignedIn() }
         emulatorPrefs = EmulatorPrefs(this)
         romPackInstaller = RomPackInstaller(filesDir, httpClient, drive) { prefs.isSignedIn() }
 
@@ -745,7 +745,7 @@ class MainActivity : AppCompatActivity() {
             binding.btnInstallUpdate.isEnabled = false
             binding.tvUpdateStatus.text = "APK をダウンロードしています…"
             lifecycleScope.launch {
-                when (val result = updater.downloadAndInstall(this@MainActivity, release.apkUrl)) {
+                when (val result = updater.downloadAndInstall(this@MainActivity, release)) {
                     InstallResult.LaunchedInstaller -> {
                         binding.tvUpdateStatus.text = "インストーラーを開きました。"
                     }

@@ -92,6 +92,36 @@ class GoogleDriveClient(
             uploadBytes(consoleFolderId, fileName, "application/octet-stream", bytes, existingId)
         }
 
+    suspend fun readReleaseFile(
+        fileName: String,
+        rootFolderName: String = DEFAULT_RELEASE_ROOT_FOLDER,
+        subFolderName: String = DEFAULT_RELEASE_SUBFOLDER,
+    ): String? = withContext(Dispatchers.IO) {
+        val folderId = findReleaseFolderId(rootFolderName, subFolderName) ?: return@withContext null
+        val fileId = findChildFileId(folderId, fileName) ?: return@withContext null
+        downloadFile(fileId)
+    }
+
+    suspend fun downloadReleaseFileTo(
+        fileName: String,
+        destFile: File,
+        rootFolderName: String = DEFAULT_RELEASE_ROOT_FOLDER,
+        subFolderName: String = DEFAULT_RELEASE_SUBFOLDER,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): Boolean = withContext(Dispatchers.IO) {
+        val folderId = findReleaseFolderId(rootFolderName, subFolderName) ?: return@withContext false
+        val fileId = findChildFileId(folderId, fileName) ?: return@withContext false
+        downloadFileTo(fileId, destFile, onProgress)
+        true
+    }
+
+    private suspend fun findReleaseFolderId(rootFolderName: String, subFolderName: String): String? {
+        val rootQuery = "name = '${escapeQuery(rootFolderName)}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false and 'root' in parents"
+        val releaseRootId = firstFileId(listFiles(rootQuery)) ?: return null
+        if (subFolderName.isBlank()) return releaseRootId
+        return findChildFolderId(releaseRootId, subFolderName)
+    }
+
     private suspend fun rootFolderId(folderName: String): String {
         if (cachedRootName == folderName && !cachedRootId.isNullOrBlank()) {
             return cachedRootId!!
@@ -318,5 +348,7 @@ class GoogleDriveClient(
         private const val SAVE_SYNC_LOG_TAG = "SaveSync"
         private const val FILES_ENDPOINT = "https://www.googleapis.com/drive/v3/files"
         private const val UPLOAD_ENDPOINT = "https://www.googleapis.com/upload/drive/v3/files"
+        const val DEFAULT_RELEASE_ROOT_FOLDER = "SupportLauncherMobile"
+        const val DEFAULT_RELEASE_SUBFOLDER = "releases"
     }
 }
