@@ -55,4 +55,29 @@ class PsCrashLoggerTest {
         assertEquals("REASON_ANR", PsCrashLogger.reasonToLabel(ApplicationExitInfo.REASON_ANR))
         assertEquals("REASON_CRASH", PsCrashLogger.reasonToLabel(ApplicationExitInfo.REASON_CRASH))
     }
+
+    @Test
+    fun trimLogToMaxBytesPreservesBootStageLines() {
+        val boot = "[2027-01-01 00:00:00.000] [I] [DuckStationJNI] [BootStage] Initialized: cpuMode=CachedInterpreter fastmem=Disabled\n"
+        val noise = "noise line repeating for rotation test\n".repeat(30)
+        val trimmed = PsCrashLogger.trimLogToMaxBytes(boot + noise, maxBytes = 400, keepBytes = 150)
+        assertTrue(trimmed.contains("[BootStage] Initialized: cpuMode=CachedInterpreter fastmem=Disabled"))
+        assertTrue(trimmed.contains("noise line repeating"))
+    }
+
+    @Test
+    fun readFullLogIncludesSeparateBootLogWhenMainLogRotated() {
+        val filesDir = tempFolder.newFolder("files")
+        PsCrashLogger.bootLogFile(filesDir).writeText(
+            "[2027-01-01 00:00:00.000] [I] [DuckStationJNI] [BootStage] System::BootSystem succeeded\n",
+            Charsets.UTF_8,
+        )
+        PsCrashLogger.logFile(filesDir).writeText(
+            "[NativeCrash] signal=SIGSEGV(11) fault_addr=0x0\n",
+            Charsets.UTF_8,
+        )
+        val full = PsCrashLogger.readFullLog(filesDir)
+        assertTrue(full.contains("[BootStage] System::BootSystem succeeded"))
+        assertTrue(full.contains("[NativeCrash] signal=SIGSEGV"))
+    }
 }

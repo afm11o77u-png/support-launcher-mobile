@@ -16,6 +16,7 @@ object PsCrashLogger {
     private const val KEY_RECORDED_EXITS = "recorded_exit_keys"
     private const val LOG_DIR_NAME = "emulator/logs"
     private const val LOG_FILE_NAME = "ps_crash.log"
+    private const val BOOT_LOG_FILE_NAME = "ps_boot.log"
     private const val MAX_LOG_BYTES = 256 * 1024
     private const val KEEP_LOG_BYTES = 192 * 1024
     private const val MAX_TRACE_CHARS = 32 * 1024
@@ -31,6 +32,14 @@ object PsCrashLogger {
             dir.mkdirs()
         }
         return File(dir, LOG_FILE_NAME)
+    }
+
+    fun bootLogFile(filesDir: File): File {
+        val dir = File(filesDir, LOG_DIR_NAME)
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return File(dir, BOOT_LOG_FILE_NAME)
     }
 
     fun installUncaughtExceptionHandler(context: Context) {
@@ -178,14 +187,28 @@ object PsCrashLogger {
         } else {
             tail
         }
-        return "... (truncated older logs) ...\n$cleanTail"
+        val bootLines = content.lineSequence()
+            .filter { it.contains("[BootStage]") || it.contains("[NativeCrash]") }
+            .take(60)
+            .joinToString("\n")
+        return if (bootLines.isNotEmpty() && !cleanTail.contains("[BootStage]")) {
+            "... (truncated older logs) ...\n$bootLines\n$cleanTail"
+        } else {
+            "... (truncated older logs) ...\n$cleanTail"
+        }
     }
 
     fun readFullLog(filesDir: File): String {
         synchronized(fileLock) {
             val file = logFile(filesDir)
-            if (!file.isFile) return ""
-            return runCatching { file.readText(Charsets.UTF_8) }.getOrDefault("")
+            val bootFile = bootLogFile(filesDir)
+            val mainText = if (file.isFile) runCatching { file.readText(Charsets.UTF_8) }.getOrDefault("") else ""
+            val bootText = if (bootFile.isFile) runCatching { bootFile.readText(Charsets.UTF_8) }.getOrDefault("").trim() else ""
+            return if (bootText.isNotEmpty() && !mainText.contains("[BootStage]")) {
+                "--- [BootStage] 最新起動ログ ---\n$bootText\n\n$mainText".trim()
+            } else {
+                mainText
+            }
         }
     }
 

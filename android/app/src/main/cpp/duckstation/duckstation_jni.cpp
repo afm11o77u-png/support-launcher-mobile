@@ -7,6 +7,7 @@
 
 #include "util/audio_stream.h"
 #include "util/gpu_device.h"
+#include "util/imgui_manager.h"
 #include "util/input_manager.h"
 
 #include "common/error.h"
@@ -133,7 +134,8 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
     return JNI_FALSE;
   }
 
-  INFO_LOG("[BootStage] nativeInit: home={} bios={} saves={}", home, bios, saves);
+  INFO_LOG("[BootStage] nativeInit: fastCpuEnabled={} home={} bios={} saves={}",
+           fastCpuEnabled == JNI_TRUE ? "true" : "false", home, bios, saves);
 
   if (!s_processStarted)
   {
@@ -154,8 +156,15 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
   EmuFolders::Bios = bios;
   EmuFolders::MemoryCards = saves;
 
-  s_settingsInterface = std::make_unique<MemorySettingsInterface>();
-  Host::Internal::SetBaseSettingsLayer(s_settingsInterface.get());
+  if (!s_settingsInterface)
+  {
+    s_settingsInterface = std::make_unique<MemorySettingsInterface>();
+    Host::Internal::SetBaseSettingsLayer(s_settingsInterface.get());
+  }
+  else
+  {
+    s_settingsInterface->Clear();
+  }
 
   SettingsInterface& si = *s_settingsInterface;
   g_settings.Save(si, false);
@@ -282,6 +291,18 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
         dev->SetWindow(s_pendingWindow);
       s_gpuDeviceRaw = dev.get();
       g_gpu_device = std::move(dev);
+
+      if (!ImGuiManager::Initialize(1.0f, false, &devErr))
+      {
+        AndroidDuckHost::SetLastError(std::string("ImGui の初期化に失敗しました: ") + devErr.GetDescription());
+        s_gpuDeviceRaw = nullptr;
+        g_gpu_device.reset();
+        std::lock_guard<std::mutex> bl(bootMutex);
+        bootDone = true;
+        bootSuccess = false;
+        bootCv.notify_one();
+        return;
+      }
     }
 
     INFO_LOG("[BootStage] Calling System::Internal::CPUThreadInitialize");
@@ -313,6 +334,7 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
     if (!ok)
     {
       AndroidDuckHost::SetLastError(std::string(bootErr.GetDescription()));
+      ImGuiManager::Shutdown();
       System::Internal::CPUThreadShutdown();
       {
         std::lock_guard<std::mutex> lock(s_stateMutex);
@@ -328,7 +350,9 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
       return;
     }
 
-    INFO_LOG("[BootStage] System::BootSystem succeeded, entering System::Execute");
+    INFO_LOG("[BootStage] System::BootSystem succeeded, entering System::Execute (cpuMode={} fastmem={})",
+             Settings::GetCPUExecutionModeName(g_settings.cpu_execution_mode),
+             Settings::GetCPUFastmemModeName(g_settings.cpu_fastmem_mode));
     s_running.store(true, std::memory_order_release);
     {
       std::lock_guard<std::mutex> bl(bootMutex);
@@ -341,6 +365,7 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
 
     INFO_LOG("[BootStage] System::Execute finished, shutting down");
     s_running.store(false, std::memory_order_release);
+    ImGuiManager::Shutdown();
     System::Internal::CPUThreadShutdown();
     {
       std::lock_guard<std::mutex> lock(s_stateMutex);

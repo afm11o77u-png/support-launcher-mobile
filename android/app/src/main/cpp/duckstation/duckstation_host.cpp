@@ -198,8 +198,18 @@ std::optional<std::time_t> Host::GetResourceFileTimestamp(std::string_view filen
   return sd.ModificationTime;
 }
 
-void Host::OnSystemStarting() {}
-void Host::OnSystemStarted() {}
+void Host::OnSystemStarting()
+{
+  INFO_LOG("[BootStage] Host::OnSystemStarting (cpuMode={} fastmem={})",
+           Settings::GetCPUExecutionModeName(g_settings.cpu_execution_mode),
+           Settings::GetCPUFastmemModeName(g_settings.cpu_fastmem_mode));
+}
+void Host::OnSystemStarted()
+{
+  INFO_LOG("[BootStage] Host::OnSystemStarted (cpuMode={} fastmem={})",
+           Settings::GetCPUExecutionModeName(g_settings.cpu_execution_mode),
+           Settings::GetCPUFastmemModeName(g_settings.cpu_fastmem_mode));
+}
 void Host::OnSystemDestroyed() {}
 void Host::OnSystemPaused() {}
 void Host::OnSystemResumed() {}

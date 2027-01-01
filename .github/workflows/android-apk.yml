@@ -58,6 +58,18 @@ jobs:
       - name: Fetch DuckStation core source (GPL-3.0)
         run: bash scripts/fetch-duckstation.sh
 
+      - name: Run DuckStation native smoke tests (headless)
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra \
+            -Ithird_party/duckstation/dep/imgui/include \
+            android/app/src/test/cpp/duckstation_smoke_test.cpp \
+            third_party/duckstation/dep/imgui/src/imgui.cpp \
+            third_party/duckstation/dep/imgui/src/imgui_draw.cpp \
+            third_party/duckstation/dep/imgui/src/imgui_tables.cpp \
+            third_party/duckstation/dep/imgui/src/imgui_widgets.cpp \
+            -ldl -o /tmp/duckstation_smoke_test
+          /tmp/duckstation_smoke_test
+
       - name: Prepare release keystore
         id: keystore
         env:

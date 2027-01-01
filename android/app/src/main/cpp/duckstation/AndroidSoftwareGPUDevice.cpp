@@ -471,10 +471,16 @@ void AndroidSoftwareGPUDevice::BlitTextureLocked(const AndroidSoftwareTexture* t
   if (ANativeWindow_lock(_window, &outBuffer, nullptr) != 0 || outBuffer.bits == nullptr)
     return;
 
+  if (outBuffer.width <= 0 || outBuffer.height <= 0 || outBuffer.stride <= 0)
+  {
+    ANativeWindow_unlockAndPost(_window);
+    return;
+  }
+
   const u32 texW = tex->GetWidth();
   const u32* srcPixels = tex->GetPixels();
   uint32_t* dstPixels = static_cast<uint32_t*>(outBuffer.bits);
-  const u32 copyW = std::min<u32>(view_w, static_cast<u32>(outBuffer.width));
+  const u32 copyW = std::min<u32>(view_w, static_cast<u32>(std::min<int32_t>(outBuffer.width, outBuffer.stride)));
   const u32 copyH = std::min<u32>(view_h, static_cast<u32>(outBuffer.height));
 
   for (u32 y = 0; y < copyH; ++y)

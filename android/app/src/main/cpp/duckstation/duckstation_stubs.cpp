@@ -3,13 +3,16 @@
 #include "core/host.h"
 #include "fmt/format.h"
 #include "common/log.h"
-#include "fmt/format.h"
+#include "imgui.h"
 #include "imgui_freetype.h"
 #include <android/log.h>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
+#include <fcntl.h>
 #include <mutex>
+#include <signal.h>
 #include <unistd.h>
 #include "core/achievements.h"
 #include "core/fullscreen_ui.h"
@@ -36,12 +39,25 @@ namespace CrashHandler {
 bool Install(CleanupHandler) { return false; }
 void SetWriteDirectory(std::string_view) {}
 void WriteDumpForCaller() {}
-void CrashSignalHandler(int, siginfo_t*, void*) {}
+void CrashSignalHandler(int sig, siginfo_t*, void*)
+{
+  struct sigaction dfl {};
+  dfl.sa_handler = SIG_DFL;
+  sigemptyset(&dfl.sa_mask);
+  sigaction(sig, &dfl, nullptr);
+  raise(sig);
+}
 } // namespace CrashHandler
 
 namespace AndroidDuckLog {
 static std::mutex s_logFileMutex;
 static std::string s_logFilePath;
+static std::string s_bootLogFilePath;
+static char s_crashLogPathBuf[512] = {};
+static std::string s_lastTag;
+static std::string s_lastMessage;
+static size_t s_repeatCount = 0;
+static constexpr size_t REPEAT_PASS_LIMIT = 3;
 static constexpr long MAX_NATIVE_LOG_BYTES = 256 * 1024;
 
 static const char* LevelTag(int prio)
@@ -59,50 +75,188 @@ static const char* LevelTag(int prio)
   }
 }
 
-void SetLogFilePath(const std::string& path)
+static std::string DeriveBootLogPath(const std::string& logPath)
 {
-  std::lock_guard<std::mutex> lock(s_logFileMutex);
-  s_logFilePath = path;
+  const size_t slash = logPath.find_last_of('/');
+  if (slash == std::string::npos)
+    return "ps_boot.log";
+  return logPath.substr(0, slash + 1) + "ps_boot.log";
 }
 
-void WriteLine(int prio, const char* channelName, std::string_view message)
+static void FormatTimestamp(char* buf, size_t bufSize)
 {
-  const char* tag = (channelName && channelName[0] != '\0') ? channelName : "DuckStation";
-  __android_log_print(prio, tag, "%.*s", static_cast<int>(message.size()), message.data());
-
-  std::lock_guard<std::mutex> lock(s_logFileMutex);
-  if (s_logFilePath.empty())
-    return;
-
-  FILE* fp = std::fopen(s_logFilePath.c_str(), "ab");
-  if (!fp)
-    return;
-
-  std::fseek(fp, 0, SEEK_END);
-  const long size = std::ftell(fp);
-  if (size > MAX_NATIVE_LOG_BYTES)
-  {
-    std::fclose(fp);
-    fp = std::fopen(s_logFilePath.c_str(), "wb");
-    if (!fp)
-      return;
-    std::fprintf(fp, "... (native log rotated after exceeding %ld bytes) ...\n", MAX_NATIVE_LOG_BYTES);
-  }
-
   const auto now = std::chrono::system_clock::now();
   const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
   const std::time_t nowSec = static_cast<std::time_t>(nowMs / 1000);
   const int msPart = static_cast<int>(nowMs % 1000);
   std::tm tmBuf{};
   localtime_r(&nowSec, &tmBuf);
+  std::snprintf(buf, bufSize, "%04d-%02d-%02d %02d:%02d:%02d.%03d",
+                tmBuf.tm_year + 1900, tmBuf.tm_mon + 1, tmBuf.tm_mday,
+                tmBuf.tm_hour, tmBuf.tm_min, tmBuf.tm_sec, msPart);
+}
 
-  std::fprintf(fp, "[%04d-%02d-%02d %02d:%02d:%02d.%03d] [%s] [%s] %.*s\n",
-               tmBuf.tm_year + 1900, tmBuf.tm_mon + 1, tmBuf.tm_mday,
-               tmBuf.tm_hour, tmBuf.tm_min, tmBuf.tm_sec, msPart,
-               LevelTag(prio), tag,
-               static_cast<int>(message.size()), message.data());
-  std::fflush(fp);
-  std::fclose(fp);
+static void RotateLogPreservingBootStagesLocked()
+{
+  std::string preservedBootLines;
+  if (FILE* readFp = std::fopen(s_logFilePath.c_str(), "rb"))
+  {
+    char lineBuf[1024];
+    size_t bootCount = 0;
+    while (std::fgets(lineBuf, sizeof(lineBuf), readFp) != nullptr)
+    {
+      if (std::strstr(lineBuf, "[BootStage]") != nullptr || std::strstr(lineBuf, "[NativeCrash]") != nullptr)
+      {
+        if (preservedBootLines.size() + std::strlen(lineBuf) < 16384 && bootCount < 80)
+        {
+          preservedBootLines.append(lineBuf);
+          ++bootCount;
+        }
+      }
+    }
+    std::fclose(readFp);
+  }
+
+  if (FILE* fp = std::fopen(s_logFilePath.c_str(), "wb"))
+  {
+    if (!preservedBootLines.empty())
+    {
+      std::fwrite(preservedBootLines.data(), 1, preservedBootLines.size(), fp);
+    }
+    std::fprintf(fp, "... (native log rotated after exceeding %ld bytes) ...\n", MAX_NATIVE_LOG_BYTES);
+    std::fflush(fp);
+    std::fclose(fp);
+  }
+}
+
+static void AppendFormattedLineLocked(int prio, const char* tag, std::string_view message)
+{
+  char ts[32];
+  FormatTimestamp(ts, sizeof(ts));
+
+  if (!s_logFilePath.empty())
+  {
+    FILE* fp = std::fopen(s_logFilePath.c_str(), "ab");
+    if (fp)
+    {
+      std::fseek(fp, 0, SEEK_END);
+      const long size = std::ftell(fp);
+      if (size > MAX_NATIVE_LOG_BYTES)
+      {
+        std::fclose(fp);
+        RotateLogPreservingBootStagesLocked();
+        fp = std::fopen(s_logFilePath.c_str(), "ab");
+      }
+      if (fp)
+      {
+        std::fprintf(fp, "[%s] [%s] [%s] %.*s\n",
+                     ts, LevelTag(prio), tag,
+                     static_cast<int>(message.size()), message.data());
+        std::fflush(fp);
+        std::fclose(fp);
+      }
+    }
+  }
+
+  if (!s_bootLogFilePath.empty() &&
+      (message.find("[BootStage]") != std::string_view::npos ||
+       message.find("[NativeCrash]") != std::string_view::npos))
+  {
+    if (FILE* bootFp = std::fopen(s_bootLogFilePath.c_str(), "ab"))
+    {
+      std::fprintf(bootFp, "[%s] [%s] [%s] %.*s\n",
+                   ts, LevelTag(prio), tag,
+                   static_cast<int>(message.size()), message.data());
+      std::fflush(bootFp);
+      std::fclose(bootFp);
+    }
+  }
+}
+
+void SetLogFilePath(const std::string& path)
+{
+  std::lock_guard<std::mutex> lock(s_logFileMutex);
+  s_logFilePath = path;
+  s_bootLogFilePath = path.empty() ? std::string() : DeriveBootLogPath(path);
+  s_lastTag.clear();
+  s_lastMessage.clear();
+  s_repeatCount = 0;
+
+  if (path.size() < sizeof(s_crashLogPathBuf))
+  {
+    std::memcpy(s_crashLogPathBuf, path.data(), path.size());
+    s_crashLogPathBuf[path.size()] = '\0';
+  }
+  else
+  {
+    s_crashLogPathBuf[0] = '\0';
+  }
+
+  if (!s_bootLogFilePath.empty())
+  {
+    if (FILE* bootFp = std::fopen(s_bootLogFilePath.c_str(), "wb"))
+    {
+      std::fclose(bootFp);
+    }
+  }
+}
+
+void WriteCrashReportSignalSafe(const char* text, size_t len)
+{
+  if (!text || len == 0 || s_crashLogPathBuf[0] == '\0')
+    return;
+  const int fd = open(s_crashLogPathBuf, O_WRONLY | O_CREAT | O_APPEND, 0644);
+  if (fd >= 0)
+  {
+    size_t written = 0;
+    while (written < len)
+    {
+      const ssize_t r = write(fd, text + written, len - written);
+      if (r <= 0)
+        break;
+      written += static_cast<size_t>(r);
+    }
+    close(fd);
+  }
+}
+
+void WriteLine(int prio, const char* channelName, std::string_view message)
+{
+  const char* tag = (channelName && channelName[0] != '\0') ? channelName : "DuckStation";
+
+  std::lock_guard<std::mutex> lock(s_logFileMutex);
+  if (s_lastTag == tag && s_lastMessage == message)
+  {
+    ++s_repeatCount;
+    if (s_repeatCount < REPEAT_PASS_LIMIT)
+    {
+      __android_log_print(prio, tag, "%.*s", static_cast<int>(message.size()), message.data());
+      AppendFormattedLineLocked(prio, tag, message);
+    }
+    else if (s_repeatCount == REPEAT_PASS_LIMIT)
+    {
+      const char* note = "(同じログ行が連続しているため、以降を一時的に集約します)";
+      __android_log_print(prio, tag, "%s", note);
+      AppendFormattedLineLocked(prio, tag, note);
+    }
+    return;
+  }
+
+  if (s_repeatCount >= REPEAT_PASS_LIMIT)
+  {
+    const size_t suppressed = s_repeatCount - REPEAT_PASS_LIMIT + 1;
+    char summary[128];
+    std::snprintf(summary, sizeof(summary), "同じ行が %zu 回くり返されました", suppressed);
+    __android_log_print(ANDROID_LOG_INFO, "DuckStation", "%s", summary);
+    AppendFormattedLineLocked(ANDROID_LOG_INFO, "DuckStation", summary);
+  }
+
+  s_lastTag = tag;
+  s_lastMessage.assign(message);
+  s_repeatCount = 0;
+
+  __android_log_print(prio, tag, "%.*s", static_cast<int>(message.size()), message.data());
+  AppendFormattedLineLocked(prio, tag, message);
 }
 } // namespace AndroidDuckLog
 
@@ -156,13 +310,58 @@ void WriteFmtArgs(const char* channelName, const char* functionName, LOGLEVEL le
 std::unique_ptr<GPU> GPU::CreateHardwareRenderer() { return nullptr; }
 
 namespace ImGuiManager {
-void Initialize(float) {}
-bool Initialize(float, bool, Error*) { return true; }
-void Shutdown() {}
-void Shutdown(bool) {}
-void WindowResized(float, float) {}
+void Initialize(float scale)
+{
+  Initialize(scale, false, nullptr);
+}
+
+bool Initialize(float, bool, Error*)
+{
+  if (!ImGui::GetCurrentContext())
+    ImGui::CreateContext();
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1280.0f, 720.0f);
+  io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  if (io.Fonts && io.Fonts->Fonts.empty())
+  {
+    io.Fonts->AddFontDefault();
+    io.Fonts->Build();
+  }
+  NewFrame();
+  return true;
+}
+
+void Shutdown()
+{
+  if (ImGui::GetCurrentContext())
+    ImGui::DestroyContext();
+}
+
+void Shutdown(bool) { Shutdown(); }
+
+void WindowResized(float width, float height)
+{
+  if (!ImGui::GetCurrentContext())
+    return;
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(width > 1.0f ? width : 1.0f, height > 1.0f ? height : 1.0f);
+}
+
 void SetSoftwareCursor(u32, std::string, float, u32) {}
-void NewFrame() {}
+
+void NewFrame()
+{
+  if (!ImGui::GetCurrentContext())
+    return;
+  ImGuiIO& io = ImGui::GetIO();
+  if (io.DisplaySize.x <= 0.0f || io.DisplaySize.y <= 0.0f)
+    io.DisplaySize = ImVec2(1280.0f, 720.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  ImGui::NewFrame();
+}
 void RenderOSD() {}
 void RenderTextOverlays() {}
 void RenderDebugWindows() {}

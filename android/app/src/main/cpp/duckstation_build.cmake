@@ -43,7 +43,6 @@ set(DS_UTIL_SRC
     "${DS_DIR}/src/util/input_manager.cpp"
     "${DS_DIR}/src/util/input_source.cpp"
     "${DS_DIR}/src/util/iso_reader.cpp"
-    "${DS_DIR}/src/util/page_fault_handler.cpp"
     "${DS_DIR}/src/util/shadergen.cpp"
     "${DS_DIR}/src/util/shiftjis.cpp"
     "${DS_DIR}/src/util/state_wrapper.cpp"
@@ -135,6 +134,7 @@ add_library(duckstation_android SHARED
     duckstation/duckstation_jni.cpp
     duckstation/duckstation_host.cpp
     duckstation/duckstation_stubs.cpp
+    duckstation/AndroidPageFaultHandler.cpp
     duckstation/AndroidSoftwareGPUDevice.cpp
     duckstation/AndroidAudioStream.cpp
     ${DS_COMMON_SRC}
