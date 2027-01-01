@@ -80,6 +80,7 @@ import com.supportlauncher.mobile.emulator.PsNasDownloader
 import com.supportlauncher.mobile.emulator.RomLibraryManager
 import com.supportlauncher.mobile.emulator.RomPackInstaller
 import com.supportlauncher.mobile.emulator.SmbNasClient
+import com.supportlauncher.mobile.settings.SettingsCategory
 import com.supportlauncher.mobile.sync.AndroidReleaseInfo
 import com.supportlauncher.mobile.sync.EmulatorSaveSyncLogic
 import com.supportlauncher.mobile.sync.EmulatorSaveSyncManager
@@ -113,6 +114,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: SecurePrefs
     private lateinit var cache: SyncCache
+    private var activeSettingsCategory: SettingsCategory? = null
     private lateinit var oauth: GoogleLoopbackOAuth
     private lateinit var authManager: GoogleDriveAuthManager
     private lateinit var drive: GoogleDriveClient
@@ -174,6 +176,7 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton("OK", null)
                 .setNeutralButton("設定を開く") { _, _ ->
                     binding.bottomNav.selectedItemId = R.id.nav_settings
+                    openSettingsCategory(SettingsCategory.LOGS_AND_OTHER)
                 }
                 .show()
         }
@@ -891,6 +894,20 @@ class MainActivity : AppCompatActivity() {
             testNasConnectionFromUi()
         }
 
+        binding.tvCategoryCommonSummary.text = SettingsCategory.COMMON.summary
+        binding.tvCategoryFcSummary.text = SettingsCategory.FC.summary
+        binding.tvCategorySfcSummary.text = SettingsCategory.SFC.summary
+        binding.tvCategoryPsSummary.text = SettingsCategory.PS.summary
+        binding.tvCategoryLogsSummary.text = SettingsCategory.LOGS_AND_OTHER.summary
+
+        binding.btnCategoryCommon.setOnClickListener { openSettingsCategory(SettingsCategory.COMMON) }
+        binding.btnCategoryFc.setOnClickListener { openSettingsCategory(SettingsCategory.FC) }
+        binding.btnCategorySfc.setOnClickListener { openSettingsCategory(SettingsCategory.SFC) }
+        binding.btnCategoryPs.setOnClickListener { openSettingsCategory(SettingsCategory.PS) }
+        binding.btnCategoryLogs.setOnClickListener { openSettingsCategory(SettingsCategory.LOGS_AND_OTHER) }
+        binding.btnSettingsBack.setOnClickListener { closeSettingsCategory() }
+        renderSettingsCategoryState()
+
         binding.btnSaveSettings.setOnClickListener {
             saveSettingsFromUi()
             Toast.makeText(this, "設定を保存しました", Toast.LENGTH_SHORT).show()
@@ -1037,6 +1054,10 @@ class MainActivity : AppCompatActivity() {
                         binding.appWebView.goBack()
                         return
                     }
+                    if (activeTabId == R.id.nav_settings && activeSettingsCategory != null) {
+                        closeSettingsCategory()
+                        return
+                    }
                     finish()
                 }
             },
@@ -1072,7 +1093,10 @@ class MainActivity : AppCompatActivity() {
             refreshGuideIndexFromCloud()
         }
         if (tabId == R.id.nav_settings) {
+            renderSettingsCategoryState()
             refreshSettingsUi()
+        } else {
+            activeSettingsCategory = null
         }
         if (tabId != R.id.nav_youtube) {
             isLandscapeMenuVisible = false
@@ -1352,6 +1376,40 @@ class MainActivity : AppCompatActivity() {
             prefs.clearTokens()
             drive.invalidateCache()
         }
+    }
+
+    private fun openSettingsCategory(category: SettingsCategory) {
+        activeSettingsCategory = category
+        renderSettingsCategoryState()
+        binding.settingsContainer.scrollTo(0, 0)
+    }
+
+    private fun closeSettingsCategory() {
+        activeSettingsCategory = null
+        renderSettingsCategoryState()
+        binding.settingsContainer.scrollTo(0, 0)
+    }
+
+    private fun renderSettingsCategoryState() {
+        val category = activeSettingsCategory
+        if (category == null) {
+            binding.settingsCategoryList.visibility = View.VISIBLE
+            binding.settingsDetailContainer.visibility = View.GONE
+            return
+        }
+        binding.settingsCategoryList.visibility = View.GONE
+        binding.settingsDetailContainer.visibility = View.VISIBLE
+        binding.tvSettingsDetailTitle.text = category.title
+        binding.settingsCategoryCommon.visibility =
+            if (category == SettingsCategory.COMMON) View.VISIBLE else View.GONE
+        binding.settingsCategoryFc.visibility =
+            if (category == SettingsCategory.FC) View.VISIBLE else View.GONE
+        binding.settingsCategorySfc.visibility =
+            if (category == SettingsCategory.SFC) View.VISIBLE else View.GONE
+        binding.settingsCategoryPs.visibility =
+            if (category == SettingsCategory.PS) View.VISIBLE else View.GONE
+        binding.settingsCategoryLogs.visibility =
+            if (category == SettingsCategory.LOGS_AND_OTHER) View.VISIBLE else View.GONE
     }
 
     private fun refreshSettingsUi() {
