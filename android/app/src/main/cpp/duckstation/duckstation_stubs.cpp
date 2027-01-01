@@ -230,9 +230,6 @@ size_t GetRuntimePageSize() { return static_cast<size_t>(sysconf(_SC_PAGESIZE));
 std::unique_ptr<InputSource> InputSource::CreateAndroidSource() { return nullptr; }
 
 std::unique_ptr<HTTPDownloader> HTTPDownloader::Create(std::string) { return nullptr; }
-void HTTPDownloader::CreateRequest(std::string, Request::Callback, ProgressCallback*) {}
-void HTTPDownloader::WaitForAllRequests() {}
-std::string HTTPDownloader::GetExtensionForContentType(const std::string&) { return {}; }
 
 RGBA8Image::RGBA8Image() = default;
 RGBA8Image::RGBA8Image(u32 width, u32 height) : Image(width, height) {}
