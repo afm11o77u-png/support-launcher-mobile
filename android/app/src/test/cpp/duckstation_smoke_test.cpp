@@ -10,7 +10,9 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <memory>
 #include <string>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -62,9 +64,22 @@ const ImFontBuilderIO* GetBuilderForFreeType()
 static std::atomic<int> g_handler_invocations{0};
 static struct sigaction g_prev_sigsegv {};
 static char g_crash_log_path[512] = {};
+static void* g_protected_page = nullptr;
+static size_t g_page_size = 4096;
+static std::atomic<int> g_handled_page_faults{0};
 
 static void TestSignalHandler(int sig, siginfo_t* info, void* ctx)
 {
+  void* const fault_addr = info ? info->si_addr : nullptr;
+  if (g_protected_page != nullptr &&
+      fault_addr >= g_protected_page &&
+      fault_addr < static_cast<char*>(g_protected_page) + g_page_size)
+  {
+    g_handled_page_faults.fetch_add(1, std::memory_order_acq_rel);
+    mprotect(g_protected_page, g_page_size, PROT_READ | PROT_WRITE);
+    return;
+  }
+
   const int count = g_handler_invocations.fetch_add(1, std::memory_order_acq_rel);
   if (count >= 1)
   {
@@ -154,7 +169,7 @@ static void TestImGuiMultiFrameLifecycle()
   std::printf("PASS: ImGui multi-frame lifecycle\n");
 }
 
-static void TestSignalCrashLoggingWithoutInfiniteLoop()
+static void TestProtectedPageFaultRecoveryAndCrashChaining()
 {
   std::snprintf(g_crash_log_path, sizeof(g_crash_log_path), "/tmp/duckstation_smoke_crash_%d.log", getpid());
   std::remove(g_crash_log_path);
@@ -163,12 +178,34 @@ static void TestSignalCrashLoggingWithoutInfiniteLoop()
   assert(pid >= 0);
   if (pid == 0)
   {
+    const long sys_page_size = sysconf(_SC_PAGESIZE);
+    g_page_size = (sys_page_size > 0) ? static_cast<size_t>(sys_page_size) : 4096u;
+
+    constexpr size_t kAltStackSize = 64 * 1024;
+    auto alt_stack_buf = std::make_unique<unsigned char[]>(kAltStackSize);
+    stack_t alt_stack{};
+    alt_stack.ss_sp = alt_stack_buf.get();
+    alt_stack.ss_size = kAltStackSize;
+    alt_stack.ss_flags = 0;
+    assert(sigaltstack(&alt_stack, nullptr) == 0);
+
     struct sigaction sa {};
     sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
     sa.sa_sigaction = TestSignalHandler;
-    sigaction(SIGSEGV, &sa, &g_prev_sigsegv);
+    assert(sigaction(SIGSEGV, &sa, &g_prev_sigsegv) == 0);
 
+    g_protected_page = mmap(nullptr, g_page_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(g_protected_page != MAP_FAILED);
+    assert(mprotect(g_protected_page, g_page_size, PROT_READ) == 0);
+
+    // Writing to PROT_READ page must be handled and resumed without logging a crash.
+    volatile int* ram_ptr = static_cast<volatile int*>(g_protected_page);
+    *ram_ptr = 0x12345678;
+    assert(*ram_ptr == 0x12345678);
+    assert(g_handled_page_faults.load(std::memory_order_acquire) == 1);
+
+    // Unhandled fault must still log [NativeCrash] once and chain to termination.
     volatile int* bad_ptr = reinterpret_cast<volatile int*>(0x1000);
     *bad_ptr = 42;
     _exit(0);
@@ -191,17 +228,17 @@ static void TestSignalCrashLoggingWithoutInfiniteLoop()
   assert(log_str.find("fault_addr=0x1000") != std::string::npos);
   assert(log_str.find("thread=") != std::string::npos);
 
-  // Verify the crash report was written once (no infinite loop).
+  // Verify the crash report was written once (no infinite loop, and handled page fault was not logged).
   const size_t first = log_str.find("[NativeCrash]");
   const size_t second = log_str.find("[NativeCrash]", first + 1);
   assert(second == std::string::npos);
 
-  std::printf("PASS: Signal handler logs crash once and terminates cleanly\n");
+  std::printf("PASS: Protected page fault recovers and unhandled crash logs once\n");
 }
 
 int main()
 {
   TestImGuiMultiFrameLifecycle();
-  TestSignalCrashLoggingWithoutInfiniteLoop();
+  TestProtectedPageFaultRecoveryAndCrashChaining();
   return 0;
 }

@@ -6,10 +6,12 @@
 #include "common/error.h"
 
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
+#include <mutex>
 #include <signal.h>
 #include <sys/prctl.h>
 #include <ucontext.h>
@@ -21,6 +23,8 @@ void WriteCrashReportSignalSafe(const char* text, size_t len);
 
 namespace PageFaultHandler {
 
+static std::recursive_mutex s_exception_handler_mutex;
+static bool s_in_exception_handler = false;
 static std::atomic<bool> s_installed{false};
 static std::atomic<bool> s_handling_crash{false};
 static std::atomic<uintptr_t> s_last_fault_addr{0};
@@ -94,14 +98,24 @@ static void SignalHandler(int sig, siginfo_t* info, void* ctx)
   const uintptr_t pc_u = ExtractPC(ctx);
   void* const exception_pc = reinterpret_cast<void*>(pc_u);
 
-  // Only invoke DuckStation fastmem page fault handling when fastmem is actually enabled.
-  const bool fastmem_active =
-    (g_settings.cpu_fastmem_mode != CPUFastmemMode::Disabled) && CPU::CodeCache::IsUsingAnyRecompiler();
-
-  if (fastmem_active && !s_handling_crash.load(std::memory_order_acquire))
+  // Always let DuckStation's PageFaultHandler inspect the fault first:
+  // even in CachedInterpreter with fastmem Disabled, DuckStation write-protects
+  // RAM code pages (mprotect PROT_READ) and relies on SIGSEGV/SEGV_ACCERR to
+  // invalidate self-modifying / overwritten code blocks and continue execution.
+  if (!s_handling_crash.load(std::memory_order_acquire))
   {
     const bool is_write = IsStoreInstruction(exception_pc);
-    if (HandlePageFault(exception_pc, fault_address, is_write) == HandlerResult::ContinueExecution)
+    HandlerResult result = HandlerResult::ExecuteNextHandler;
+    {
+      std::unique_lock<std::recursive_mutex> lock(s_exception_handler_mutex);
+      if (!s_in_exception_handler)
+      {
+        s_in_exception_handler = true;
+        result = HandlePageFault(exception_pc, fault_address, is_write);
+        s_in_exception_handler = false;
+      }
+    }
+    if (result == HandlerResult::ContinueExecution)
       return;
   }
 
@@ -188,7 +202,7 @@ bool Install(Error* error)
 
   struct sigaction sa {};
   sigemptyset(&sa.sa_mask);
-  sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
   sa.sa_sigaction = SignalHandler;
 
   if (sigaction(SIGSEGV, &sa, &s_old_sigsegv) != 0)

@@ -22,6 +22,7 @@
 #include <jni.h>
 #include <memory>
 #include <mutex>
+#include <signal.h>
 #include <string>
 #include <thread>
 
@@ -286,6 +287,34 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
   bool bootSuccess = false;
 
   s_emuThread = std::thread([path, &bootMutex, &bootCv, &bootDone, &bootSuccess]() {
+    // Configure an alternate signal stack for the CPU thread so SA_ONSTACK
+    // SIGSEGV/SIGBUS handlers (PageFaultHandler and chained crash handlers)
+    // always have dedicated stack space even if the thread stack is deep.
+    constexpr size_t kAltStackSize = 64 * 1024;
+    auto altStackBuf = std::make_unique<u8[]>(kAltStackSize);
+    stack_t altStack{};
+    stack_t prevAltStack{};
+    altStack.ss_sp = altStackBuf.get();
+    altStack.ss_size = kAltStackSize;
+    altStack.ss_flags = 0;
+    const bool altStackInstalled = (sigaltstack(&altStack, &prevAltStack) == 0);
+    struct AltStackGuard
+    {
+      bool active;
+      stack_t prev;
+      ~AltStackGuard()
+      {
+        if (!active)
+          return;
+        if (sigaltstack(&prev, nullptr) != 0)
+        {
+          stack_t disable{};
+          disable.ss_flags = SS_DISABLE;
+          sigaltstack(&disable, nullptr);
+        }
+      }
+    } altStackGuard{altStackInstalled, prevAltStack};
+
     INFO_LOG("[BootStage] Creating GPU device (AndroidSoftwareGPUDevice)");
     {
       std::lock_guard<std::mutex> lock(s_stateMutex);
