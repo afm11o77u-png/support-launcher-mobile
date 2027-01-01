@@ -4,6 +4,7 @@
 #include "fmt/format.h"
 #include "common/log.h"
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "imgui_freetype.h"
 #include <android/log.h>
 #include <chrono>
@@ -389,7 +390,37 @@ bool HasSoftwareCursor(u32) { return false; }
 } // namespace ImGuiManager
 
 namespace ImGuiFreeType {
-const ImFontBuilderIO* GetBuilderForFreeType() { return nullptr; }
+static bool DummyFontBuilderBuild(ImFontAtlas* atlas)
+{
+  if (!atlas)
+    return false;
+  if (atlas->Fonts.empty())
+  {
+    ImFont* font = IM_NEW(ImFont)();
+    font->ContainerAtlas = atlas;
+    font->FontSize = 13.0f;
+    font->FallbackAdvanceX = 8.0f;
+    atlas->Fonts.push_back(font);
+  }
+  atlas->TexWidth = 1;
+  atlas->TexHeight = 1;
+  atlas->TexUvScale = ImVec2(1.0f, 1.0f);
+  atlas->TexUvWhitePixel = ImVec2(0.5f, 0.5f);
+  if (!atlas->TexPixelsAlpha8)
+  {
+    atlas->TexPixelsAlpha8 = static_cast<unsigned char*>(IM_ALLOC(1));
+    atlas->TexPixelsAlpha8[0] = 0xFF;
+  }
+  atlas->SetTexID(static_cast<ImTextureID>(1));
+  atlas->TexReady = true;
+  return true;
+}
+
+const ImFontBuilderIO* GetBuilderForFreeType()
+{
+  static const ImFontBuilderIO s_dummy_builder = {DummyFontBuilderBuild};
+  return &s_dummy_builder;
+}
 } // namespace ImGuiFreeType
 
 namespace ImGuiFullscreen {
