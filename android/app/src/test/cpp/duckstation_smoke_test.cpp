@@ -13,6 +13,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+struct ImFontBuilderIO;
+namespace ImGuiFreeType {
+const ImFontBuilderIO* GetBuilderForFreeType() { return nullptr; }
+} // namespace ImGuiFreeType
+
 // Host-side headless smoke test (runs on Linux CI without Android hardware):
 // 1. Verifies ImGui context lifecycle (CreateContext -> NewFrame -> Render for multiple frames -> DestroyContext)
 //    so System::PresentDisplay -> GPUDevice::RenderImGui -> ImGui::Render() never dereferences null GImGui.
@@ -63,7 +68,8 @@ static void TestSignalHandler(int sig, siginfo_t* info, void* ctx)
     const int fd = open(g_crash_log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd >= 0)
     {
-      (void)write(fd, buf, static_cast<size_t>(n));
+      const ssize_t written = write(fd, buf, static_cast<size_t>(n));
+      (void)written;
       close(fd);
     }
   }
