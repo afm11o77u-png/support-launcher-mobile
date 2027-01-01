@@ -397,10 +397,15 @@ static bool DummyFontBuilderBuild(ImFontAtlas* atlas)
   if (atlas->Fonts.empty())
   {
     ImFont* font = IM_NEW(ImFont)();
-    font->ContainerAtlas = atlas;
-    font->FontSize = 13.0f;
-    font->FallbackAdvanceX = 8.0f;
     atlas->Fonts.push_back(font);
+  }
+  for (int i = 0; i < atlas->Fonts.Size; ++i)
+  {
+    ImFont* font = atlas->Fonts[i];
+    font->ContainerAtlas = atlas;
+    font->FontSize = (font->ConfigData && font->ConfigData->SizePixels > 0.0f) ? font->ConfigData->SizePixels : 13.0f;
+    font->FallbackAdvanceX = 8.0f;
+    font->ConfigDataCount = std::max(font->ConfigDataCount, 1);
   }
   atlas->TexWidth = 1;
   atlas->TexHeight = 1;
