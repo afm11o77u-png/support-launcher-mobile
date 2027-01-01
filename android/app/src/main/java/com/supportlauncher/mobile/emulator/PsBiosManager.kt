@@ -33,8 +33,12 @@ object PsBiosManager {
     }
 
     fun sanitizeFileName(rawName: String?): String {
-        val base = rawName?.trim()?.substringAfterLast('/')?.substringAfterLast('\\').orEmpty()
-        if (base.isEmpty() || base == "." || base == ".." || base.contains("..")) {
+        val trimmed = rawName?.trim().orEmpty()
+        if (trimmed.contains("..")) {
+            return "scph5501.bin"
+        }
+        val base = trimmed.substringAfterLast('/').substringAfterLast('\\')
+        if (base.isEmpty() || base == ".") {
             return "scph5501.bin"
         }
         return base
