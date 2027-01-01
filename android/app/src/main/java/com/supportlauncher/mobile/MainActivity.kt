@@ -795,14 +795,20 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnCopyPsCrashLog.setOnClickListener {
-            val fullLog = PsCrashLogger.readFullLog(filesDir)
-            if (fullLog.isBlank()) {
+            val copyLog = PsCrashLogger.readLatestForCopy(filesDir)
+            if (copyLog.isBlank()) {
                 Toast.makeText(this, "コピーできるクラッシュ記録がありません", Toast.LENGTH_SHORT).show()
             } else {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(ClipData.newPlainText("PS Crash Log", fullLog))
-                Toast.makeText(this, "PS のクラッシュ記録をコピーしました", Toast.LENGTH_SHORT).show()
+                cm?.setPrimaryClip(ClipData.newPlainText("PS Crash Log", copyLog))
+                Toast.makeText(this, "最新のクラッシュ記録をコピーしました", Toast.LENGTH_SHORT).show()
             }
+        }
+
+        binding.btnClearPsCrashLog.setOnClickListener {
+            PsCrashLogger.clearAllLogs(filesDir)
+            refreshSettingsUi()
+            Toast.makeText(this, "クラッシュ記録を消去しました", Toast.LENGTH_SHORT).show()
         }
 
         binding.btnTestNasConnection.setOnClickListener {

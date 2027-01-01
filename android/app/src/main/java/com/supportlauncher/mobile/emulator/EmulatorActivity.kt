@@ -360,9 +360,14 @@ class EmulatorActivity : AppCompatActivity() {
     }
 
     private fun setupDuckStationView() {
-        val logFile = PsCrashLogger.logFile(filesDir)
+        val session = PsCrashLogger.startLaunchSession(
+            filesDir = filesDir,
+            gameName = romFileName,
+            fastCpuEnabled = psFastCpuEnabled,
+        )
+        val logFile = session.logFile
         if (!PsBiosManager.hasAnyBios(filesDir)) {
-            PsCrashLogger.appendEntry(filesDir, "PS_BOOT_ERROR", "BIOS が見つかりません")
+            PsCrashLogger.appendSessionError(filesDir, session, "PS_BOOT_ERROR", "BIOS が見つかりません")
             AlertDialog.Builder(this)
                 .setTitle("PS BIOS が見つかりません")
                 .setMessage("PlayStation のゲームを起動するには BIOS ファイル（例: scph5500.bin / scph5501.bin / scph1001.bin など）が必要です。\n\n設定タブの「PS エミュレーター設定」にある「PS BIOS を取り込む」から BIOS ファイルを取り込んでください。")
@@ -412,7 +417,7 @@ class EmulatorActivity : AppCompatActivity() {
             fpsHandler.post(fpsUpdateRunnable)
         }.onFailure { err ->
             val rawMsg = err.message ?: "不明なエラーが発生しました"
-            PsCrashLogger.appendEntry(filesDir, "PS_BOOT_ERROR", rawMsg)
+            PsCrashLogger.appendSessionError(filesDir, session, "PS_BOOT_ERROR", rawMsg)
             val friendlyMsg = formatDuckStationBootError(rawMsg)
             AlertDialog.Builder(this)
                 .setTitle("PS を起動できませんでした")

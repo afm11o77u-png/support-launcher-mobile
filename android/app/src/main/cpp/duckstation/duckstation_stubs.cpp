@@ -7,6 +7,7 @@
 #include "imgui_internal.h"
 #include "imgui_freetype.h"
 #include <android/log.h>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -58,8 +59,9 @@ static char s_crashLogPathBuf[512] = {};
 static std::string s_lastTag;
 static std::string s_lastMessage;
 static size_t s_repeatCount = 0;
-static constexpr size_t REPEAT_PASS_LIMIT = 3;
-static constexpr long MAX_NATIVE_LOG_BYTES = 256 * 1024;
+static std::atomic<size_t> s_pendingRepeatCount{0};
+static constexpr long MAX_NATIVE_LOG_BYTES = 512 * 1024;
+static constexpr long KEEP_NATIVE_TAIL_BYTES = 192 * 1024;
 
 static const char* LevelTag(int prio)
 {
@@ -74,14 +76,6 @@ static const char* LevelTag(int prio)
     default:
       return "I";
   }
-}
-
-static std::string DeriveBootLogPath(const std::string& logPath)
-{
-  const size_t slash = logPath.find_last_of('/');
-  if (slash == std::string::npos)
-    return "ps_boot.log";
-  return logPath.substr(0, slash + 1) + "ps_boot.log";
 }
 
 static void FormatTimestamp(char* buf, size_t bufSize)
@@ -100,8 +94,13 @@ static void FormatTimestamp(char* buf, size_t bufSize)
 static void RotateLogPreservingBootStagesLocked()
 {
   std::string preservedBootLines;
+  std::string tailContent;
   if (FILE* readFp = std::fopen(s_logFilePath.c_str(), "rb"))
   {
+    std::fseek(readFp, 0, SEEK_END);
+    const long totalSize = std::ftell(readFp);
+    std::fseek(readFp, 0, SEEK_SET);
+
     char lineBuf[1024];
     size_t bootCount = 0;
     while (std::fgets(lineBuf, sizeof(lineBuf), readFp) != nullptr)
@@ -115,6 +114,21 @@ static void RotateLogPreservingBootStagesLocked()
         }
       }
     }
+
+    if (totalSize > KEEP_NATIVE_TAIL_BYTES)
+    {
+      const long tailOffset = totalSize - KEEP_NATIVE_TAIL_BYTES;
+      std::fseek(readFp, tailOffset, SEEK_SET);
+      std::fgets(lineBuf, sizeof(lineBuf), readFp);
+      const long actualStart = std::ftell(readFp);
+      if (actualStart >= 0 && actualStart < totalSize)
+      {
+        const size_t remaining = static_cast<size_t>(totalSize - actualStart);
+        tailContent.resize(remaining);
+        const size_t readBytes = std::fread(tailContent.data(), 1, remaining, readFp);
+        tailContent.resize(readBytes);
+      }
+    }
     std::fclose(readFp);
   }
 
@@ -124,7 +138,11 @@ static void RotateLogPreservingBootStagesLocked()
     {
       std::fwrite(preservedBootLines.data(), 1, preservedBootLines.size(), fp);
     }
-    std::fprintf(fp, "... (native log rotated after exceeding %ld bytes) ...\n", MAX_NATIVE_LOG_BYTES);
+    std::fprintf(fp, "... (older lines of this launch trimmed after exceeding %ld bytes) ...\n", MAX_NATIVE_LOG_BYTES);
+    if (!tailContent.empty())
+    {
+      std::fwrite(tailContent.data(), 1, tailContent.size(), fp);
+    }
     std::fflush(fp);
     std::fclose(fp);
   }
@@ -178,10 +196,11 @@ void SetLogFilePath(const std::string& path)
 {
   std::lock_guard<std::mutex> lock(s_logFileMutex);
   s_logFilePath = path;
-  s_bootLogFilePath = path.empty() ? std::string() : DeriveBootLogPath(path);
+  s_bootLogFilePath.clear();
   s_lastTag.clear();
   s_lastMessage.clear();
   s_repeatCount = 0;
+  s_pendingRepeatCount.store(0, std::memory_order_relaxed);
 
   if (path.size() < sizeof(s_crashLogPathBuf))
   {
@@ -192,13 +211,17 @@ void SetLogFilePath(const std::string& path)
   {
     s_crashLogPathBuf[0] = '\0';
   }
+}
 
-  if (!s_bootLogFilePath.empty())
+static void WriteAllFd(int fd, const char* data, size_t len)
+{
+  size_t written = 0;
+  while (written < len)
   {
-    if (FILE* bootFp = std::fopen(s_bootLogFilePath.c_str(), "wb"))
-    {
-      std::fclose(bootFp);
-    }
+    const ssize_t r = write(fd, data + written, len - written);
+    if (r <= 0)
+      break;
+    written += static_cast<size_t>(r);
   }
 }
 
@@ -209,14 +232,31 @@ void WriteCrashReportSignalSafe(const char* text, size_t len)
   const int fd = open(s_crashLogPathBuf, O_WRONLY | O_CREAT | O_APPEND, 0644);
   if (fd >= 0)
   {
-    size_t written = 0;
-    while (written < len)
+    const size_t pending = s_pendingRepeatCount.exchange(0, std::memory_order_relaxed);
+    if (pending > 0)
     {
-      const ssize_t r = write(fd, text + written, len - written);
-      if (r <= 0)
-        break;
-      written += static_cast<size_t>(r);
+      char digits[32];
+      size_t num = pending + 1;
+      size_t pos = 0;
+      do
+      {
+        digits[pos++] = static_cast<char>('0' + (num % 10));
+        num /= 10;
+      } while (num > 0 && pos < sizeof(digits));
+
+      static constexpr char kPrefix[] = "（同じ行が ";
+      static constexpr char kSuffix[] = " 回続いた）\n";
+      char msg[96];
+      size_t outLen = 0;
+      for (size_t i = 0; i < sizeof(kPrefix) - 1; ++i)
+        msg[outLen++] = kPrefix[i];
+      for (size_t i = pos; i > 0; --i)
+        msg[outLen++] = digits[i - 1];
+      for (size_t i = 0; i < sizeof(kSuffix) - 1; ++i)
+        msg[outLen++] = kSuffix[i];
+      WriteAllFd(fd, msg, outLen);
     }
+    WriteAllFd(fd, text, len);
     close(fd);
   }
 }
@@ -229,32 +269,23 @@ void WriteLine(int prio, const char* channelName, std::string_view message)
   if (s_lastTag == tag && s_lastMessage == message)
   {
     ++s_repeatCount;
-    if (s_repeatCount < REPEAT_PASS_LIMIT)
-    {
-      __android_log_print(prio, tag, "%.*s", static_cast<int>(message.size()), message.data());
-      AppendFormattedLineLocked(prio, tag, message);
-    }
-    else if (s_repeatCount == REPEAT_PASS_LIMIT)
-    {
-      const char* note = "(同じログ行が連続しているため、以降を一時的に集約します)";
-      __android_log_print(prio, tag, "%s", note);
-      AppendFormattedLineLocked(prio, tag, note);
-    }
+    s_pendingRepeatCount.store(s_repeatCount, std::memory_order_relaxed);
     return;
   }
 
-  if (s_repeatCount >= REPEAT_PASS_LIMIT)
+  if (s_repeatCount > 0)
   {
-    const size_t suppressed = s_repeatCount - REPEAT_PASS_LIMIT + 1;
-    char summary[128];
-    std::snprintf(summary, sizeof(summary), "同じ行が %zu 回くり返されました", suppressed);
-    __android_log_print(ANDROID_LOG_INFO, "DuckStation", "%s", summary);
-    AppendFormattedLineLocked(ANDROID_LOG_INFO, "DuckStation", summary);
+    char summary[96];
+    std::snprintf(summary, sizeof(summary), "（同じ行が %zu 回続いた）", s_repeatCount + 1);
+    const char* prevTag = s_lastTag.empty() ? "DuckStation" : s_lastTag.c_str();
+    __android_log_print(ANDROID_LOG_INFO, prevTag, "%s", summary);
+    AppendFormattedLineLocked(ANDROID_LOG_INFO, prevTag, summary);
   }
 
   s_lastTag = tag;
   s_lastMessage.assign(message);
   s_repeatCount = 0;
+  s_pendingRepeatCount.store(0, std::memory_order_relaxed);
 
   __android_log_print(prio, tag, "%.*s", static_cast<int>(message.size()), message.data());
   AppendFormattedLineLocked(prio, tag, message);
