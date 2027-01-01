@@ -24,6 +24,7 @@
 #include "common/string_util.h"
 
 #include <android/log.h>
+#include <android/native_window.h>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -49,8 +50,22 @@ static std::condition_variable s_cpuQueueCv;
 static std::deque<std::function<void()>> s_cpuQueue;
 static std::mutex s_errorMutex;
 static std::string s_lastError;
+static std::mutex s_windowMutex;
+static ANativeWindow* s_pendingWindow = nullptr;
 static std::atomic<u32> s_pendingWindowWidth{0};
 static std::atomic<u32> s_pendingWindowHeight{0};
+
+void SetPendingWindow(ANativeWindow* window)
+{
+  std::lock_guard<std::mutex> lock(s_windowMutex);
+  s_pendingWindow = window;
+}
+
+ANativeWindow* GetPendingWindow()
+{
+  std::lock_guard<std::mutex> lock(s_windowMutex);
+  return s_pendingWindow;
+}
 
 void SetPendingWindowSize(u32 width, u32 height)
 {
@@ -324,14 +339,29 @@ std::optional<WindowInfo> Host::AcquireRenderWindow(bool recreate_window)
 {
   (void)recreate_window;
   WindowInfo wi;
-  wi.SetSurfaceless();
+  ANativeWindow* win = AndroidDuckHost::GetPendingWindow();
   u32 w = 0;
   u32 h = 0;
   AndroidDuckHost::GetPendingWindowSize(w, h);
-  if (w > 0 && h > 0)
+  if (win != nullptr)
   {
-    wi.surface_width = w;
-    wi.surface_height = h;
+    const int32_t nw = ANativeWindow_getWidth(win);
+    const int32_t nh = ANativeWindow_getHeight(win);
+    wi.type = WindowInfo::Type::Android;
+    wi.window_handle = win;
+    wi.surface_width = (nw > 0) ? static_cast<u32>(nw) : w;
+    wi.surface_height = (nh > 0) ? static_cast<u32>(nh) : h;
+    wi.surface_format = GPUTexture::Format::RGBA8;
+    wi.surface_scale = 1.0f;
+  }
+  else
+  {
+    wi.SetSurfaceless();
+    if (w > 0 && h > 0)
+    {
+      wi.surface_width = w;
+      wi.surface_height = h;
+    }
   }
   return wi;
 }

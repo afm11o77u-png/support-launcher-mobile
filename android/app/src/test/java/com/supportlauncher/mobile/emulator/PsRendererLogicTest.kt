@@ -1,0 +1,82 @@
+package com.supportlauncher.mobile.emulator
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PsRendererLogicTest {
+
+    @Test
+    fun normalizeRendererMode_defaultsToHardwareAndAcceptsSoftware() {
+        assertEquals(PsRendererLogic.RENDERER_HARDWARE, PsRendererLogic.normalizeRendererMode(null))
+        assertEquals(PsRendererLogic.RENDERER_HARDWARE, PsRendererLogic.normalizeRendererMode(""))
+        assertEquals(PsRendererLogic.RENDERER_HARDWARE, PsRendererLogic.normalizeRendererMode("hardware"))
+        assertEquals(PsRendererLogic.RENDERER_HARDWARE, PsRendererLogic.normalizeRendererMode("unknown"))
+        assertEquals(PsRendererLogic.RENDERER_SOFTWARE, PsRendererLogic.normalizeRendererMode("software"))
+        assertEquals(PsRendererLogic.RENDERER_SOFTWARE, PsRendererLogic.normalizeRendererMode("  SOFTWARE "))
+    }
+
+    @Test
+    fun normalizeResolutionScale_clampsBetween1And4() {
+        assertEquals(1, PsRendererLogic.normalizeResolutionScale(0))
+        assertEquals(1, PsRendererLogic.normalizeResolutionScale(-5))
+        assertEquals(1, PsRendererLogic.normalizeResolutionScale(1))
+        assertEquals(2, PsRendererLogic.normalizeResolutionScale(2))
+        assertEquals(3, PsRendererLogic.normalizeResolutionScale(3))
+        assertEquals(4, PsRendererLogic.normalizeResolutionScale(4))
+        assertEquals(4, PsRendererLogic.normalizeResolutionScale(8))
+    }
+
+    @Test
+    fun resolveRendererSelection_selectsHardwareByDefault() {
+        val hw = PsRendererLogic.resolveRendererSelection(null)
+        assertEquals(PsRendererLogic.RENDERER_HARDWARE, hw.requestedMode)
+        assertTrue(hw.useHardwareRenderer)
+
+        val sw = PsRendererLogic.resolveRendererSelection("software")
+        assertEquals(PsRendererLogic.RENDERER_SOFTWARE, sw.requestedMode)
+        assertFalse(sw.useHardwareRenderer)
+    }
+
+    @Test
+    fun evaluateBootFallback_switchesToSoftwareAndRecordsReasonWhenHardwareFails() {
+        val fallback = PsRendererLogic.evaluateBootFallback(
+            requestedMode = PsRendererLogic.RENDERER_HARDWARE,
+            fallbackReason = "OpenGL ES 3 初期化失敗: eglCreateContext() failed",
+        )
+        assertTrue(fallback.didFallback)
+        assertEquals(PsRendererLogic.RENDERER_SOFTWARE, fallback.nextPersistedMode)
+        assertEquals("PS_RENDERER_FALLBACK", fallback.logHeader)
+        assertTrue(fallback.logDetail!!.contains("eglCreateContext() failed"))
+    }
+
+    @Test
+    fun evaluateBootFallback_doesNotFallbackWhenNoReasonOrSoftwareRequested() {
+        val okHw = PsRendererLogic.evaluateBootFallback(
+            requestedMode = PsRendererLogic.RENDERER_HARDWARE,
+            fallbackReason = "   ",
+        )
+        assertFalse(okHw.didFallback)
+        assertEquals(PsRendererLogic.RENDERER_HARDWARE, okHw.nextPersistedMode)
+        assertNull(okHw.logHeader)
+        assertNull(okHw.logDetail)
+
+        val okSw = PsRendererLogic.evaluateBootFallback(
+            requestedMode = PsRendererLogic.RENDERER_SOFTWARE,
+            fallbackReason = "ignored",
+        )
+        assertFalse(okSw.didFallback)
+        assertEquals(PsRendererLogic.RENDERER_SOFTWARE, okSw.nextPersistedMode)
+        assertNull(okSw.logHeader)
+        assertNull(okSw.logDetail)
+    }
+
+    @Test
+    fun formatFpsAndSpeedOverlay_formatsFpsAndPercentSafely() {
+        assertEquals("59.9 fps (100%)", PsRendererLogic.formatFpsAndSpeedOverlay(59.94f, 100.2f))
+        assertEquals("34.5 fps (58%)", PsRendererLogic.formatFpsAndSpeedOverlay(34.5f, 57.6f))
+        assertEquals("0.0 fps (0%)", PsRendererLogic.formatFpsAndSpeedOverlay(-1f, Float.NaN))
+    }
+}

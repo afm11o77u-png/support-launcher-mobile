@@ -25,6 +25,8 @@ object DuckStationNative {
         resourcesDir: String,
         logFilePath: String,
         fastCpuEnabled: Boolean,
+        useHardwareRenderer: Boolean,
+        resolutionScale: Int,
     ): Boolean
 
     external fun nativeSetSurface(surface: Surface?)
@@ -35,6 +37,9 @@ object DuckStationNative {
     external fun nativeResume()
     external fun nativeSetKeyState(port: Int, buttonIndex: Int, pressed: Boolean)
     external fun nativeGetActualFps(): Float
+    external fun nativeGetEmulationSpeed(): Float
+    external fun nativeGetRendererFallbackReason(): String
+    external fun nativeIsUsingHardwareRenderer(): Boolean
     external fun nativeGetLastError(): String
 
     external fun nativeSetSpeed(multiplier: Int)

@@ -339,7 +339,7 @@ void WriteFmtArgs(const char* channelName, const char* functionName, LOGLEVEL le
 }
 } // namespace Log
 
-std::unique_ptr<GPU> GPU::CreateHardwareRenderer() { return nullptr; }
+// GPU::CreateHardwareRenderer is provided by core/gpu_hw.cpp
 
 namespace ImGuiManager {
 void Initialize(float scale)

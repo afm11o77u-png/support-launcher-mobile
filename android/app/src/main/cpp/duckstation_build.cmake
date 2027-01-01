@@ -43,6 +43,12 @@ set(DS_UTIL_SRC
     "${DS_DIR}/src/util/input_manager.cpp"
     "${DS_DIR}/src/util/input_source.cpp"
     "${DS_DIR}/src/util/iso_reader.cpp"
+    "${DS_DIR}/src/util/opengl_context.cpp"
+    "${DS_DIR}/src/util/opengl_context_egl.cpp"
+    "${DS_DIR}/src/util/opengl_device.cpp"
+    "${DS_DIR}/src/util/opengl_pipeline.cpp"
+    "${DS_DIR}/src/util/opengl_stream_buffer.cpp"
+    "${DS_DIR}/src/util/opengl_texture.cpp"
     "${DS_DIR}/src/util/shadergen.cpp"
     "${DS_DIR}/src/util/shiftjis.cpp"
     "${DS_DIR}/src/util/state_wrapper.cpp"
@@ -58,8 +64,6 @@ list(REMOVE_ITEM DS_CORE_SRC
     "${DS_DIR}/src/core/cpu_newrec_compiler_aarch32.cpp"
     "${DS_DIR}/src/core/cpu_newrec_compiler_riscv64.cpp"
     "${DS_DIR}/src/core/gpu_sw_rasterizer_avx2.cpp"
-    "${DS_DIR}/src/core/gpu_hw.cpp"
-    "${DS_DIR}/src/core/gpu_hw_shadergen.cpp"
     "${DS_DIR}/src/core/fullscreen_ui.cpp"
     "${DS_DIR}/src/core/imgui_overlays.cpp"
     "${DS_DIR}/src/core/achievements.cpp"
@@ -106,6 +110,8 @@ set(DS_DEP_SRC
     "${DS_DIR}/dep/fmt/src/format.cc"
     "${DS_DIR}/dep/fmt/src/os.cc"
     "${DS_DIR}/dep/xxhash/src/xxhash.c"
+    "${DS_DIR}/dep/glad/src/gl.c"
+    "${DS_DIR}/dep/glad/src/egl.c"
     "${DS_DIR}/dep/lzma/src/Alloc.c"
     "${DS_DIR}/dep/lzma/src/Bra86.c"
     "${DS_DIR}/dep/lzma/src/BraIA64.c"
@@ -136,6 +142,7 @@ add_library(duckstation_android SHARED
     duckstation/duckstation_stubs.cpp
     duckstation/AndroidPageFaultHandler.cpp
     duckstation/AndroidSoftwareGPUDevice.cpp
+    duckstation/opengl_context_egl_android.cpp
     duckstation/AndroidAudioStream.cpp
     ${DS_COMMON_SRC}
     ${DS_UTIL_SRC}
@@ -168,11 +175,13 @@ target_include_directories(duckstation_android PRIVATE
     "${DS_DIR}/dep/vixl/include/vixl"
     "${DS_DIR}/dep/vixl/include/vixl/aarch64"
     "${DS_DIR}/dep/vulkan/include"
+    "${DS_DIR}/dep/glad/include"
     "${ZSTD_DIR}/lib"
 )
 
 target_compile_definitions(duckstation_android PRIVATE
     __ANDROID__
+    ENABLE_OPENGL=1
     CPU_ARCH_ARM64=1
     CPU_ARCH_NEON=1
     ENABLE_RECOMPILER=1

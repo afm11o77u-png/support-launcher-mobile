@@ -788,6 +788,35 @@ class MainActivity : AppCompatActivity() {
             psBiosPickerLauncher.launch(arrayOf("*/*"))
         }
 
+        binding.rgPsRenderer.setOnCheckedChangeListener { _, checkedId ->
+            val mode = if (checkedId == R.id.rbPsRendererSoftware) {
+                PsRendererLogic.RENDERER_SOFTWARE
+            } else {
+                PsRendererLogic.RENDERER_HARDWARE
+            }
+            if (emulatorPrefs.psRendererMode != mode) {
+                emulatorPrefs.psRendererMode = mode
+            }
+        }
+
+        binding.rgPsResolutionScale.setOnCheckedChangeListener { _, checkedId ->
+            val scale = when (checkedId) {
+                R.id.rbPsRes1x -> 1
+                R.id.rbPsRes3x -> 3
+                R.id.rbPsRes4x -> 4
+                else -> 2
+            }
+            if (emulatorPrefs.psResolutionScale != scale) {
+                emulatorPrefs.psResolutionScale = scale
+            }
+        }
+
+        binding.switchPsShowFps.setOnCheckedChangeListener { _, isChecked ->
+            if (emulatorPrefs.psShowFps != isChecked) {
+                emulatorPrefs.psShowFps = isChecked
+            }
+        }
+
         binding.switchPsFastCpu.setOnCheckedChangeListener { _, isChecked ->
             if (emulatorPrefs.psFastCpuEnabled != isChecked) {
                 emulatorPrefs.psFastCpuEnabled = isChecked
@@ -1336,6 +1365,27 @@ class MainActivity : AppCompatActivity() {
             binding.rgSfcRunAhead.check(targetRunAheadId)
         }
         binding.tvPsBiosStatus.text = PsBiosManager.formatBiosStatus(filesDir)
+        val targetPsRendererId = if (emulatorPrefs.psRendererMode == PsRendererLogic.RENDERER_SOFTWARE) {
+            R.id.rbPsRendererSoftware
+        } else {
+            R.id.rbPsRendererHardware
+        }
+        if (binding.rgPsRenderer.checkedRadioButtonId != targetPsRendererId) {
+            binding.rgPsRenderer.check(targetPsRendererId)
+        }
+        val targetPsResId = when (emulatorPrefs.psResolutionScale) {
+            1 -> R.id.rbPsRes1x
+            3 -> R.id.rbPsRes3x
+            4 -> R.id.rbPsRes4x
+            else -> R.id.rbPsRes2x
+        }
+        if (binding.rgPsResolutionScale.checkedRadioButtonId != targetPsResId) {
+            binding.rgPsResolutionScale.check(targetPsResId)
+        }
+        val psShowFps = emulatorPrefs.psShowFps
+        if (binding.switchPsShowFps.isChecked != psShowFps) {
+            binding.switchPsShowFps.isChecked = psShowFps
+        }
         val psFastCpu = emulatorPrefs.psFastCpuEnabled
         if (binding.switchPsFastCpu.isChecked != psFastCpu) {
             binding.switchPsFastCpu.isChecked = psFastCpu
@@ -1981,6 +2031,9 @@ class MainActivity : AppCompatActivity() {
                         mesenShowFps = emulatorPrefs.mesenShowFps,
                         sfcRunAheadFrames = emulatorPrefs.sfcRunAheadFrames,
                         psFastCpuEnabled = emulatorPrefs.psFastCpuEnabled,
+                        psRendererMode = emulatorPrefs.psRendererMode,
+                        psResolutionScale = emulatorPrefs.psResolutionScale,
+                        psShowFps = emulatorPrefs.psShowFps,
                     ),
                 )
             }

@@ -1,6 +1,7 @@
 #include "AndroidSoftwareGPUDevice.h"
 
 #include "core/controller.h"
+#include "core/gpu.h"
 #include "core/host.h"
 #include "core/settings.h"
 #include "core/system.h"
@@ -21,6 +22,7 @@
 #include <android/native_window_jni.h>
 #include <atomic>
 #include <condition_variable>
+#include <cstdlib>
 #include <functional>
 #include <jni.h>
 #include <memory>
@@ -38,6 +40,8 @@ std::string GetLastError();
 void ClearCpuQueue();
 void WaitForCpuQueue(int timeoutMs);
 void RunOnCPUThreadBlocking(std::function<void()> function);
+void SetPendingWindow(ANativeWindow* window);
+ANativeWindow* GetPendingWindow();
 void SetPendingWindowSize(u32 width, u32 height);
 void GetPendingWindowSize(u32& width, u32& height);
 } // namespace AndroidDuckHost
@@ -51,7 +55,12 @@ std::mutex s_stateMutex;
 std::unique_ptr<MemorySettingsInterface> s_settingsInterface;
 AndroidSoftwareGPUDevice* s_gpuDeviceRaw = nullptr; // Owned by g_gpu_device while alive
 ANativeWindow* s_pendingWindow = nullptr;
+ANativeWindow* s_activeHardwareWindow = nullptr;
 bool s_processStarted = false;
+bool s_requestedHardwareRenderer = true;
+int s_resolutionScale = 2;
+std::atomic<bool> s_usingHardwareRenderer{false};
+std::string s_fallbackReason;
 
 std::thread s_emuThread;
 std::atomic<bool> s_running{false};
@@ -123,9 +132,14 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
     jstring statesDir,
     jstring resourcesDir,
     jstring logFilePath,
-    jboolean fastCpuEnabled)
+    jboolean fastCpuEnabled,
+    jboolean useHardwareRenderer,
+    jint resolutionScale)
 {
   std::lock_guard<std::mutex> lock(s_stateMutex);
+
+  // Enable ARM64 NEON SIMD software rasterizer instead of upstream's Scalar default.
+  setenv("SW_USE_ISA", "SIMD", 1);
 
   const std::string logPath = JStringToStd(env, logFilePath);
   if (!logPath.empty())
@@ -145,8 +159,15 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
     return JNI_FALSE;
   }
 
-  INFO_LOG("[BootStage] nativeInit: fastCpuEnabled={} home={} bios={} saves={} states={}",
-           fastCpuEnabled == JNI_TRUE ? "true" : "false", home, bios, saves, states);
+  s_requestedHardwareRenderer = (useHardwareRenderer == JNI_TRUE);
+  s_resolutionScale = (resolutionScale < 1) ? 1 : (resolutionScale > 4 ? 4 : static_cast<int>(resolutionScale));
+  s_fallbackReason.clear();
+  s_usingHardwareRenderer.store(false, std::memory_order_release);
+
+  INFO_LOG("[BootStage] nativeInit: fastCpuEnabled={} renderer={} resScale={}x home={} bios={} saves={} states={}",
+           fastCpuEnabled == JNI_TRUE ? "true" : "false",
+           s_requestedHardwareRenderer ? "OpenGL" : "Software",
+           s_resolutionScale, home, bios, saves, states);
 
   if (!s_processStarted)
   {
@@ -186,8 +207,9 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
   const CPUFastmemMode fastmemMode =
     (fastCpuEnabled == JNI_TRUE) ? CPUFastmemMode::MMap : CPUFastmemMode::Disabled;
 
-  // Stage 1: Software renderer, AAudio, PerGameTitle memory card matching PC DuckStation defaults.
-  si.SetStringValue("GPU", "Renderer", Settings::GetRendererName(GPURenderer::Software));
+  const GPURenderer targetRenderer = s_requestedHardwareRenderer ? GPURenderer::OpenGL : GPURenderer::Software;
+  si.SetStringValue("GPU", "Renderer", Settings::GetRendererName(targetRenderer));
+  si.SetIntValue("GPU", "ResolutionScale", s_resolutionScale);
   si.SetBoolValue("GPU", "DisableShaderCache", true);
   si.SetBoolValue("Display", "VSync", true);
   si.SetBoolValue("Display", "ShowOSDMessages", false);
@@ -222,6 +244,7 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
   EmuFolders::EnsureFoldersExist();
 
   g_settings.Load(si, si);
+  g_settings.gpu_resolution_scale = static_cast<u32>(s_resolutionScale);
   g_settings.memory_card_types[0] = MemoryCardType::PerGameTitle;
   g_settings.memory_card_types[1] = MemoryCardType::None;
   g_settings.memory_card_use_playlist_title = true;
@@ -239,30 +262,80 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeSetSurface(
     jobject /* thiz */,
     jobject surface)
 {
-  std::lock_guard<std::mutex> lock(s_stateMutex);
-  if (s_pendingWindow != nullptr)
-  {
-    ANativeWindow_release(s_pendingWindow);
-    s_pendingWindow = nullptr;
-  }
+  ANativeWindow* oldWindow = nullptr;
+  ANativeWindow* newWindow = nullptr;
+  u32 w = 0;
+  u32 h = 0;
+  bool isHwRunning = false;
+  bool isSameHwWindow = false;
+
   if (surface != nullptr)
   {
-    s_pendingWindow = ANativeWindow_fromSurface(env, surface);
+    newWindow = ANativeWindow_fromSurface(env, surface);
+    if (newWindow != nullptr)
+    {
+      const int32_t nw = ANativeWindow_getWidth(newWindow);
+      const int32_t nh = ANativeWindow_getHeight(newWindow);
+      w = (nw > 0) ? static_cast<u32>(nw) : 0u;
+      h = (nh > 0) ? static_cast<u32>(nh) : 0u;
+    }
   }
-  if (s_pendingWindow != nullptr)
+
   {
-    const int32_t w = ANativeWindow_getWidth(s_pendingWindow);
-    const int32_t h = ANativeWindow_getHeight(s_pendingWindow);
-    AndroidDuckHost::SetPendingWindowSize(w > 0 ? static_cast<u32>(w) : 0u,
-                                          h > 0 ? static_cast<u32>(h) : 0u);
+    std::lock_guard<std::mutex> lock(s_stateMutex);
+    oldWindow = s_pendingWindow;
+    s_pendingWindow = newWindow;
+    AndroidDuckHost::SetPendingWindow(newWindow);
+    AndroidDuckHost::SetPendingWindowSize(w, h);
+
+    if (s_gpuDeviceRaw != nullptr)
+    {
+      s_gpuDeviceRaw->SetWindow(newWindow);
+    }
+    else if (s_running.load(std::memory_order_acquire) &&
+             s_usingHardwareRenderer.load(std::memory_order_acquire))
+    {
+      isHwRunning = true;
+      isSameHwWindow = (newWindow != nullptr && newWindow == s_activeHardwareWindow);
+      if (newWindow != nullptr)
+        s_activeHardwareWindow = newWindow;
+      else
+        s_activeHardwareWindow = nullptr;
+    }
   }
-  else
+
+  if (isHwRunning)
   {
-    AndroidDuckHost::SetPendingWindowSize(0u, 0u);
+    if (newWindow == nullptr)
+    {
+      AndroidDuckHost::RunOnCPUThreadBlocking([]() {
+        if (g_gpu_device)
+          g_gpu_device->DestroySurface();
+      });
+    }
+    else if (isSameHwWindow)
+    {
+      Host::RunOnCPUThread([w, h]() {
+        if (!g_gpu_device)
+          return;
+        if (g_gpu_device->HasSurface())
+          Host::ResizeDisplayWindow(static_cast<s32>(w), static_cast<s32>(h), 1.0f);
+        else
+          Host::UpdateDisplayWindow();
+      });
+    }
+    else
+    {
+      Host::RunOnCPUThread([]() {
+        if (g_gpu_device)
+          Host::UpdateDisplayWindow();
+      });
+    }
   }
-  if (s_gpuDeviceRaw != nullptr)
+
+  if (oldWindow != nullptr)
   {
-    s_gpuDeviceRaw->SetWindow(s_pendingWindow);
+    ANativeWindow_release(oldWindow);
   }
 }
 
@@ -327,35 +400,58 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
       }
     } altStackGuard{altStackInstalled, prevAltStack};
 
-    INFO_LOG("[BootStage] Creating GPU device (AndroidSoftwareGPUDevice)");
+    bool useHardware = false;
     {
       std::lock_guard<std::mutex> lock(s_stateMutex);
-      auto dev = std::make_unique<AndroidSoftwareGPUDevice>();
       Error devErr;
-      if (!dev->Create("", "", 0, false, GPUVSyncMode::FIFO, true, false, std::nullopt, {}, &devErr))
+      if (s_requestedHardwareRenderer)
       {
-        AndroidDuckHost::SetLastError(std::string("描画の準備に失敗しました: ") + devErr.GetDescription());
-        std::lock_guard<std::mutex> bl(bootMutex);
-        bootDone = true;
-        bootSuccess = false;
-        bootCv.notify_one();
-        return;
+        INFO_LOG("[BootStage] Creating GPU device (OpenGL ES 3)");
+        if (Host::CreateGPUDevice(RenderAPI::OpenGL, &devErr))
+        {
+          useHardware = true;
+          s_usingHardwareRenderer.store(true, std::memory_order_release);
+          s_activeHardwareWindow = AndroidDuckHost::GetPendingWindow();
+          INFO_LOG("[BootStage] OpenGL ES 3 initialized: {}", g_gpu_device->GetDriverInfo());
+        }
+        else
+        {
+          s_fallbackReason = fmt::format("OpenGL ES 3 初期化失敗: {}", devErr.GetDescription());
+          ERROR_LOG("[BootStage] {}, falling back to AndroidSoftwareGPUDevice", s_fallbackReason);
+          devErr.Clear();
+          g_settings.gpu_renderer = GPURenderer::Software;
+        }
       }
-      if (s_pendingWindow != nullptr)
-        dev->SetWindow(s_pendingWindow);
-      s_gpuDeviceRaw = dev.get();
-      g_gpu_device = std::move(dev);
 
-      if (!ImGuiManager::Initialize(1.0f, false, &devErr))
+      if (!useHardware)
       {
-        AndroidDuckHost::SetLastError(std::string("ImGui の初期化に失敗しました: ") + devErr.GetDescription());
-        s_gpuDeviceRaw = nullptr;
-        g_gpu_device.reset();
-        std::lock_guard<std::mutex> bl(bootMutex);
-        bootDone = true;
-        bootSuccess = false;
-        bootCv.notify_one();
-        return;
+        INFO_LOG("[BootStage] Creating GPU device (AndroidSoftwareGPUDevice)");
+        auto dev = std::make_unique<AndroidSoftwareGPUDevice>();
+        if (!dev->Create("", "", 0, false, GPUVSyncMode::FIFO, true, false, std::nullopt, {}, &devErr))
+        {
+          AndroidDuckHost::SetLastError(std::string("描画の準備に失敗しました: ") + devErr.GetDescription());
+          std::lock_guard<std::mutex> bl(bootMutex);
+          bootDone = true;
+          bootSuccess = false;
+          bootCv.notify_one();
+          return;
+        }
+        if (s_pendingWindow != nullptr)
+          dev->SetWindow(s_pendingWindow);
+        s_gpuDeviceRaw = dev.get();
+        g_gpu_device = std::move(dev);
+
+        if (!ImGuiManager::Initialize(1.0f, false, &devErr))
+        {
+          AndroidDuckHost::SetLastError(std::string("ImGui の初期化に失敗しました: ") + devErr.GetDescription());
+          s_gpuDeviceRaw = nullptr;
+          g_gpu_device.reset();
+          std::lock_guard<std::mutex> bl(bootMutex);
+          bootDone = true;
+          bootSuccess = false;
+          bootCv.notify_one();
+          return;
+        }
       }
     }
 
@@ -366,8 +462,18 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
       AndroidDuckHost::SetLastError(std::string("CPU スレッドの初期化に失敗しました: ") + threadErr.GetDescription());
       {
         std::lock_guard<std::mutex> lock(s_stateMutex);
-        s_gpuDeviceRaw = nullptr;
-        g_gpu_device.reset();
+        if (s_gpuDeviceRaw != nullptr)
+        {
+          ImGuiManager::Shutdown();
+          s_gpuDeviceRaw = nullptr;
+          g_gpu_device.reset();
+        }
+        else
+        {
+          Host::ReleaseGPUDevice();
+        }
+        s_usingHardwareRenderer.store(false, std::memory_order_release);
+        s_activeHardwareWindow = nullptr;
       }
       {
         std::lock_guard<std::mutex> bl(bootMutex);
@@ -381,7 +487,7 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
     INFO_LOG("[BootStage] System::Internal::CPUThreadInitialize succeeded");
     INFO_LOG("[BootStage] Calling System::BootSystem (BIOS / Disc / Audio)");
     SystemBootParameters params(path);
-    params.force_software_renderer = true;
+    params.force_software_renderer = !useHardware;
     params.load_image_to_ram = false;
 
     Error bootErr;
@@ -389,12 +495,21 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
     if (!ok)
     {
       AndroidDuckHost::SetLastError(std::string(bootErr.GetDescription()));
-      ImGuiManager::Shutdown();
       System::Internal::CPUThreadShutdown();
       {
         std::lock_guard<std::mutex> lock(s_stateMutex);
-        s_gpuDeviceRaw = nullptr;
-        g_gpu_device.reset();
+        if (s_gpuDeviceRaw != nullptr)
+        {
+          ImGuiManager::Shutdown();
+          s_gpuDeviceRaw = nullptr;
+          g_gpu_device.reset();
+        }
+        else
+        {
+          Host::ReleaseGPUDevice();
+        }
+        s_usingHardwareRenderer.store(false, std::memory_order_release);
+        s_activeHardwareWindow = nullptr;
       }
       {
         std::lock_guard<std::mutex> bl(bootMutex);
@@ -405,9 +520,20 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
       return;
     }
 
-    INFO_LOG("[BootStage] System::BootSystem succeeded, entering System::Execute (cpuMode={} fastmem={})",
+    if (useHardware && (!g_gpu || !g_gpu->IsHardwareRenderer()))
+    {
+      std::lock_guard<std::mutex> lock(s_stateMutex);
+      s_usingHardwareRenderer.store(false, std::memory_order_release);
+      if (s_fallbackReason.empty())
+        s_fallbackReason = "Hardware GPU renderer failed during System::BootSystem; fell back to Software renderer";
+      ERROR_LOG("[BootStage] {}", s_fallbackReason);
+    }
+
+    INFO_LOG("[BootStage] System::BootSystem succeeded, entering System::Execute (cpuMode={} fastmem={} renderer={} resScale={}x)",
              Settings::GetCPUExecutionModeName(g_settings.cpu_execution_mode),
-             Settings::GetCPUFastmemModeName(g_settings.cpu_fastmem_mode));
+             Settings::GetCPUFastmemModeName(g_settings.cpu_fastmem_mode),
+             (g_gpu && g_gpu->IsHardwareRenderer()) ? "Hardware(OpenGLES3)" : "Software",
+             g_settings.gpu_resolution_scale);
     s_running.store(true, std::memory_order_release);
     {
       std::lock_guard<std::mutex> bl(bootMutex);
@@ -432,12 +558,21 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
 
     INFO_LOG("[BootStage] System loop finished, shutting down");
     s_running.store(false, std::memory_order_release);
-    ImGuiManager::Shutdown();
     System::Internal::CPUThreadShutdown();
     {
       std::lock_guard<std::mutex> lock(s_stateMutex);
-      s_gpuDeviceRaw = nullptr;
-      g_gpu_device.reset();
+      if (s_gpuDeviceRaw != nullptr)
+      {
+        ImGuiManager::Shutdown();
+        s_gpuDeviceRaw = nullptr;
+        g_gpu_device.reset();
+      }
+      else
+      {
+        Host::ReleaseGPUDevice();
+      }
+      s_usingHardwareRenderer.store(false, std::memory_order_release);
+      s_activeHardwareWindow = nullptr;
     }
   });
 
@@ -537,7 +672,36 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeGetActualFps(
   std::lock_guard<std::mutex> lock(s_stateMutex);
   if (s_gpuDeviceRaw != nullptr)
     return s_gpuDeviceRaw->GetActualFps();
+  if (s_running.load(std::memory_order_acquire))
+    return System::GetVPS();
   return 0.0f;
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeGetEmulationSpeed(
+    JNIEnv* /* env */,
+    jobject /* thiz */)
+{
+  if (s_running.load(std::memory_order_acquire))
+    return System::GetEmulationSpeed();
+  return 0.0f;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeGetRendererFallbackReason(
+    JNIEnv* env,
+    jobject /* thiz */)
+{
+  std::lock_guard<std::mutex> lock(s_stateMutex);
+  return env->NewStringUTF(s_fallbackReason.c_str());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeIsUsingHardwareRenderer(
+    JNIEnv* /* env */,
+    jobject /* thiz */)
+{
+  return s_usingHardwareRenderer.load(std::memory_order_acquire) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL

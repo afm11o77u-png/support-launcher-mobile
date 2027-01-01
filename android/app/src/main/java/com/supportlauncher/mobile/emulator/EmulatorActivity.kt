@@ -73,7 +73,10 @@ class EmulatorActivity : AppCompatActivity() {
     private var useMesen2 = false
     private var useDuckStation = false
     private var mesenShowFps = false
+    private var psShowFps = false
     private var psFastCpuEnabled = false
+    private var psRendererMode = PsRendererLogic.RENDERER_HARDWARE
+    private var psResolutionScale = PsRendererLogic.DEFAULT_RESOLUTION_SCALE
     private var isPsPaused = false
     private var sfcRunAheadFrames = EmulatorPrefs.RUN_AHEAD_OFF
     private var currentSpeed = 1
@@ -86,13 +89,15 @@ class EmulatorActivity : AppCompatActivity() {
     private val fpsHandler = Handler(Looper.getMainLooper())
     private val fpsUpdateRunnable = object : Runnable {
         override fun run() {
-            if (!isFinishing && !isDestroyed && ((useMesen2 && mesenShowFps) || useDuckStation)) {
-                val fps = if (useDuckStation) {
-                    DuckStationNative.nativeGetActualFps()
+            if (!isFinishing && !isDestroyed && ((useMesen2 && mesenShowFps) || (useDuckStation && psShowFps))) {
+                if (useDuckStation) {
+                    val fps = DuckStationNative.nativeGetActualFps()
+                    val speed = DuckStationNative.nativeGetEmulationSpeed()
+                    tvFpsOverlay?.text = PsRendererLogic.formatFpsAndSpeedOverlay(fps, speed)
                 } else {
-                    Mesen2Native.nativeGetActualFps()
+                    val fps = Mesen2Native.nativeGetActualFps()
+                    tvFpsOverlay?.text = String.format(Locale.US, "%.1f fps", fps)
                 }
-                tvFpsOverlay?.text = String.format(Locale.US, "%.1f fps", fps)
                 fpsHandler.postDelayed(this, 500L)
             }
         }
@@ -128,7 +133,14 @@ class EmulatorActivity : AppCompatActivity() {
         useMesen2 = console == EmulatorConsole.FC && requestedFcEngine == EmulatorPrefs.ENGINE_MESEN2
         useDuckStation = console == EmulatorConsole.PS
         mesenShowFps = intent.getBooleanExtra(EXTRA_MESEN_SHOW_FPS, prefs.mesenShowFps)
+        psShowFps = intent.getBooleanExtra(EXTRA_PS_SHOW_FPS, prefs.psShowFps)
         psFastCpuEnabled = intent.getBooleanExtra(EXTRA_PS_FAST_CPU_ENABLED, prefs.psFastCpuEnabled)
+        psRendererMode = PsRendererLogic.normalizeRendererMode(
+            intent.getStringExtra(EXTRA_PS_RENDERER_MODE) ?: prefs.psRendererMode,
+        )
+        psResolutionScale = PsRendererLogic.normalizeResolutionScale(
+            intent.getIntExtra(EXTRA_PS_RESOLUTION_SCALE, prefs.psResolutionScale),
+        )
         sfcRunAheadFrames = if (console == EmulatorConsole.SFC) {
             EmulatorPrefs.normalizeSfcRunAheadFrames(
                 intent.getIntExtra(EXTRA_SFC_RUN_AHEAD_FRAMES, prefs.sfcRunAheadFrames),
@@ -300,9 +312,13 @@ class EmulatorActivity : AppCompatActivity() {
             ),
         )
 
-        if ((useMesen2 && mesenShowFps) || useDuckStation) {
+        if ((useMesen2 && mesenShowFps) || (useDuckStation && psShowFps)) {
             tvFpsOverlay = TextView(this).apply {
-                text = "0.0 fps"
+                text = if (useDuckStation) {
+                    PsRendererLogic.formatFpsAndSpeedOverlay(0f, 0f)
+                } else {
+                    "0.0 fps"
+                }
                 textSize = 12f
                 setTextColor(Color.WHITE)
                 setBackgroundColor(Color.argb(160, 0, 0, 0))
@@ -389,6 +405,7 @@ class EmulatorActivity : AppCompatActivity() {
             val statesDir = EmulatorPaths.statesDir(filesDir, console).apply { mkdirs() }
             val resourcesDir = PsBiosManager.ensureDuckStationResourcesCopied(this, filesDir)
 
+            val rendererSelection = PsRendererLogic.resolveRendererSelection(psRendererMode)
             check(
                 DuckStationNative.nativeInit(
                     homeDir.absolutePath,
@@ -398,6 +415,8 @@ class EmulatorActivity : AppCompatActivity() {
                     resourcesDir.absolutePath,
                     logFile.absolutePath,
                     psFastCpuEnabled,
+                    rendererSelection.useHardwareRenderer,
+                    psResolutionScale,
                 ),
             ) {
                 DuckStationNative.nativeGetLastError().ifBlank { "DuckStation の初期化に失敗しました" }
@@ -413,8 +432,29 @@ class EmulatorActivity : AppCompatActivity() {
                         DuckStationNative.nativeGetLastError().ifBlank { "PS ゲームの起動に失敗しました" }
                     }
                     surfaceView.markRomLoaded()
-                    fpsHandler.removeCallbacks(fpsUpdateRunnable)
-                    fpsHandler.post(fpsUpdateRunnable)
+                    val fallback = PsRendererLogic.evaluateBootFallback(
+                        psRendererMode,
+                        DuckStationNative.nativeGetRendererFallbackReason(),
+                    )
+                    if (fallback.didFallback) {
+                        prefs.psRendererMode = fallback.nextPersistedMode
+                        psRendererMode = fallback.nextPersistedMode
+                        PsCrashLogger.appendSessionError(
+                            filesDir,
+                            session,
+                            fallback.logHeader ?: "PS_RENDERER_FALLBACK",
+                            fallback.logDetail ?: "",
+                        )
+                        Toast.makeText(
+                            this,
+                            "ハードウェア描画を初期化できなかったためソフトウェア描画に切り替えました",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                    if (psShowFps) {
+                        fpsHandler.removeCallbacks(fpsUpdateRunnable)
+                        fpsHandler.post(fpsUpdateRunnable)
+                    }
                 }.onFailure { err ->
                     val rawMsg = err.message ?: "不明なエラーが発生しました"
                     PsCrashLogger.appendSessionError(filesDir, session, "PS_BOOT_ERROR", rawMsg)
@@ -1247,6 +1287,9 @@ class EmulatorActivity : AppCompatActivity() {
         private const val EXTRA_MESEN_SHOW_FPS = "mesen_show_fps"
         private const val EXTRA_SFC_RUN_AHEAD_FRAMES = "sfc_run_ahead_frames"
         private const val EXTRA_PS_FAST_CPU_ENABLED = "ps_fast_cpu_enabled"
+        private const val EXTRA_PS_RENDERER_MODE = "ps_renderer_mode"
+        private const val EXTRA_PS_RESOLUTION_SCALE = "ps_resolution_scale"
+        private const val EXTRA_PS_SHOW_FPS = "ps_show_fps"
         const val EXTRA_RESULT_SFC_RUN_AHEAD_FRAMES = "result_sfc_run_ahead_frames"
         private const val PRE_LAUNCH_SYNC_TIMEOUT_MS = 6_000L
 
@@ -1258,6 +1301,9 @@ class EmulatorActivity : AppCompatActivity() {
             mesenShowFps: Boolean = true,
             sfcRunAheadFrames: Int = EmulatorPrefs.RUN_AHEAD_OFF,
             psFastCpuEnabled: Boolean = false,
+            psRendererMode: String = PsRendererLogic.RENDERER_HARDWARE,
+            psResolutionScale: Int = PsRendererLogic.DEFAULT_RESOLUTION_SCALE,
+            psShowFps: Boolean = false,
         ): Intent {
             return Intent(context, EmulatorActivity::class.java).apply {
                 putExtra(EXTRA_CONSOLE, console.id)
@@ -1269,6 +1315,9 @@ class EmulatorActivity : AppCompatActivity() {
                     EmulatorPrefs.normalizeSfcRunAheadFrames(sfcRunAheadFrames),
                 )
                 putExtra(EXTRA_PS_FAST_CPU_ENABLED, psFastCpuEnabled)
+                putExtra(EXTRA_PS_RENDERER_MODE, PsRendererLogic.normalizeRendererMode(psRendererMode))
+                putExtra(EXTRA_PS_RESOLUTION_SCALE, PsRendererLogic.normalizeResolutionScale(psResolutionScale))
+                putExtra(EXTRA_PS_SHOW_FPS, psShowFps)
             }
         }
 
