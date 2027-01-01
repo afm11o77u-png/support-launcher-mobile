@@ -4,6 +4,7 @@
 #include "fmt/format.h"
 #include "common/log.h"
 #include "fmt/format.h"
+#include "imgui_freetype.h"
 #include <android/log.h>
 #include <unistd.h>
 #include "core/achievements.h"
@@ -95,7 +96,13 @@ void RequestFontReload() {}
 void SetFontPathAndRange(std::string, std::vector<u32>) {}
 float GetFontSize() { return 16.0f; }
 float GetGlobalScale() { return 1.0f; }
+void SetGlobalScale(float) {}
+void SetShowOSDMessages(bool) {}
 } // namespace ImGuiManager
+
+namespace ImGuiFreeType {
+const ImFontBuilderIO* GetBuilderForFreeType() { return nullptr; }
+} // namespace ImGuiFreeType
 
 namespace ImGuiFullscreen {
 bool UpdateLayoutScale() { return false; }
@@ -110,6 +117,9 @@ void Render() {}
 bool ProcessKeyInput(u32, bool) { return false; }
 void OnSystemStarted() {}
 void OnSystemDestroyed() {}
+void OnSystemPaused() {}
+void OnSystemResumed() {}
+void CheckForConfigChanges(const Settings&) {}
 } // namespace FullscreenUI
 
 namespace SaveStateSelectorUI {
@@ -161,6 +171,10 @@ void IdleUpdate() {}
 bool NeedsIdleUpdate() { return false; }
 bool DoState(StateWrapper&) { return true; }
 bool ResetHardcoreMode(bool) { return false; }
+void OnSystemPaused(bool) {}
+void DisableHardcoreMode() {}
+void ConfirmHardcoreModeDisableAsync(const char*, std::function<void(bool)> callback) { if (callback) callback(true); }
+bool ConfirmHardcoreModeDisable(const char*) { return true; }
 } // namespace Achievements
 
 std::unique_ptr<MediaCapture> MediaCapture::Create(MediaCaptureBackend, Error* error)
@@ -170,7 +184,8 @@ std::unique_ptr<MediaCapture> MediaCapture::Create(MediaCaptureBackend, Error* e
 }
 
 namespace PlatformMisc {
-void SuspendScreensaver(bool) {}
+void SuspendScreensaver() {}
+void ResumeScreensaver() {}
 bool PlaySoundAsync(const char*) { return false; }
 size_t GetRuntimePageSize() { return static_cast<size_t>(sysconf(_SC_PAGESIZE)); }
 } // namespace PlatformMisc

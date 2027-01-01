@@ -64,6 +64,8 @@ list(REMOVE_ITEM DS_CORE_SRC
     "${DS_DIR}/src/core/fullscreen_ui.cpp"
     "${DS_DIR}/src/core/imgui_overlays.cpp"
     "${DS_DIR}/src/core/achievements.cpp"
+    "${DS_DIR}/src/core/pine_server.cpp"
+    "${DS_DIR}/src/core/gdb_server.cpp"
 )
 
 set_source_files_properties("${DS_DIR}/src/core/settings.cpp" PROPERTIES
