@@ -57,6 +57,7 @@ list(REMOVE_ITEM DS_CORE_SRC
     "${DS_DIR}/src/core/cpu_newrec_compiler_x64.cpp"
     "${DS_DIR}/src/core/cpu_newrec_compiler_aarch32.cpp"
     "${DS_DIR}/src/core/cpu_newrec_compiler_riscv64.cpp"
+    "${DS_DIR}/src/core/gpu_sw_rasterizer_avx2.cpp"
     "${DS_DIR}/src/core/gpu_hw.cpp"
     "${DS_DIR}/src/core/gpu_hw_shadergen.cpp"
     "${DS_DIR}/src/core/gpu_shadergen.cpp"
@@ -145,6 +146,7 @@ target_include_directories(duckstation_android PRIVATE
 target_compile_definitions(duckstation_android PRIVATE
     __ANDROID__
     CPU_ARCH_ARM64=1
+    CPU_ARCH_NEON=1
     ENABLE_RECOMPILER=1
     ENABLE_NEWREC=1
     ENABLE_MMAP_FASTMEM=1
