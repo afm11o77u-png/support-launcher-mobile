@@ -31,7 +31,7 @@ static bool DummyFontBuilderBuild(ImFontAtlas* atlas)
     font->ContainerAtlas = atlas;
     font->FontSize = (font->ConfigData && font->ConfigData->SizePixels > 0.0f) ? font->ConfigData->SizePixels : 13.0f;
     font->FallbackAdvanceX = 8.0f;
-    font->ConfigDataCount = std::max(font->ConfigDataCount, 1);
+    font->ConfigDataCount = (font->ConfigDataCount < 1) ? 1 : font->ConfigDataCount;
   }
   atlas->TexWidth = 1;
   atlas->TexHeight = 1;
