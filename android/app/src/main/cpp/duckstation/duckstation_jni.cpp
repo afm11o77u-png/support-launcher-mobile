@@ -100,10 +100,10 @@ void ApplyQualitySettingsToInterface(
   {
     si.SetIntValue("GPU", "ResolutionScale", ClampResolutionScale(resolutionScale));
     si.SetBoolValue("GPU", "PGXPEnable", pgxpEnabled);
-    si.SetStringValue("GPU", "TextureFilter", NormalizeTextureFilterName(textureFilter));
+    si.SetStringValue("GPU", "TextureFilter", NormalizeTextureFilterName(textureFilter).c_str());
     si.SetBoolValue("GPU", "TrueColor", trueColorEnabled);
     si.SetBoolValue("GPU", "WidescreenHack", widescreenHackEnabled);
-    si.SetStringValue("Display", "AspectRatio", NormalizeAspectRatioName(aspectRatio));
+    si.SetStringValue("Display", "AspectRatio", NormalizeAspectRatioName(aspectRatio).c_str());
   }
   else
   {
