@@ -36,6 +36,43 @@ sed -i '/audio_expansion_mode = AudioExpansionMode::Disabled;/d' "$DEST_DIR/src/
 git -C "$DEST_DIR" checkout -- src/common/file_system.cpp
 sed -i 's/^#ifndef __ANDROID__$/#if 1/; s/^#elif !defined(__ANDROID__)$/#else/' "$DEST_DIR/src/common/file_system.cpp"
 
+# Enable POSIX MemMap and SharedMemoryMappingArea on Android API 26+ in src/common/memmap.cpp
+git -C "$DEST_DIR" checkout -- src/common/memmap.cpp
+python3 - "$DEST_DIR/src/common/memmap.cpp" <<'PYEOF'
+import sys
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as f:
+    src = f.read().replace("\r\n", "\n")
+
+replacements = [
+    (
+        "#elif !defined(__ANDROID__)\n#include <cerrno>\n#include <dlfcn.h>\n#include <fcntl.h>\n#include <sys/mman.h>\n#include <unistd.h>\n#endif",
+        "#else\n#include <cerrno>\n#include <dlfcn.h>\n#include <fcntl.h>\n#include <sys/mman.h>\n#include <unistd.h>\n#ifdef __ANDROID__\n#include <sys/syscall.h>\nstatic inline int android_memfd_create(const char* name, unsigned int flags) {\n  return static_cast<int>(syscall(__NR_memfd_create, name, flags));\n}\n#endif\n#endif",
+    ),
+    (
+        "#elif !defined(__ANDROID__)\n\nbool MemMap::MemProtect",
+        "#else\n\nbool MemMap::MemProtect",
+    ),
+    (
+        "  const int fd = is_anonymous ? memfd_create(\"\", 0) : shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);",
+        "#ifdef __ANDROID__\n  const int fd = android_memfd_create(name ? name : \"\", 0);\n#else\n  const int fd = is_anonymous ? memfd_create(\"\", 0) : shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);\n#endif",
+    ),
+    (
+        "  shm_unlink(name);\n}",
+        "#ifndef __ANDROID__\n  shm_unlink(name);\n#else\n  (void)name;\n#endif\n}",
+    ),
+]
+
+for old, new in replacements:
+    assert old in src, f"Pattern not found in memmap.cpp: {old!r}"
+    src = src.replace(old, new, 1)
+
+src = src.replace("shm_unlink(name);", "#ifndef __ANDROID__\n      shm_unlink(name);\n#endif")
+
+with open(path, "w", encoding="utf-8", newline="\n") as f:
+    f.write(src)
+PYEOF
+
 # Fix upstream __ANDROID__ compile issues in src/core/system.cpp (zlib uncompress2, Error::SetStringView, MediaCapture)
 git -C "$DEST_DIR" checkout -- src/core/system.cpp
 python3 - "$DEST_DIR/src/core/system.cpp" <<'PYEOF'
