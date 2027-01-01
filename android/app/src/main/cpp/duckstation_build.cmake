@@ -158,13 +158,12 @@ target_compile_definitions(duckstation_android PRIVATE
 
 target_compile_options(duckstation_android PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -Wno-switch -Wno-unused-value -Wno-missing-braces -Wno-invalid-offsetof -Wno-deprecated-declarations>
+    $<$<COMPILE_LANGUAGE:C>:-Wno-switch -Wno-unused-value>
+    $<$<CONFIG:Release>:-O3>
 )
 
 target_precompile_headers(duckstation_android PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:${DS_DIR}/src/util/pch.h>
-)
-    $<$<COMPILE_LANGUAGE:C>:-Wno-switch -Wno-unused-value>
-    $<$<CONFIG:Release>:-O3>
 )
 
 target_link_libraries(duckstation_android PRIVATE
