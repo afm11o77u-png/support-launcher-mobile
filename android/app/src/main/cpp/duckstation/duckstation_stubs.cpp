@@ -17,6 +17,7 @@
 #include "util/image.h"
 #include "util/imgui_fullscreen.h"
 #include "util/imgui_manager.h"
+#include "util/input_source.h"
 #include "util/media_capture.h"
 #include "util/platform_misc.h"
 #include "util/postprocessing.h"
@@ -110,6 +111,12 @@ void ClearSoftwareCursor(u32) {}
 float GetWindowWidth() { return 1280.0f; }
 float GetWindowHeight() { return 720.0f; }
 void SetSoftwareCursorPosition(u32, float, float) {}
+void UpdateMousePosition(float, float) {}
+bool ProcessPointerButtonEvent(InputBindingKey, float) { return false; }
+bool ProcessPointerAxisEvent(InputBindingKey, float) { return false; }
+bool ProcessHostKeyEvent(InputBindingKey, float) { return false; }
+bool ProcessGenericInputEvent(GenericInputBinding, float) { return false; }
+bool HasSoftwareCursor(u32) { return false; }
 } // namespace ImGuiManager
 
 namespace ImGuiFreeType {
@@ -153,6 +160,7 @@ void SaveCurrentSlot() {}
 namespace PostProcessing {
 Shader::Shader() = default;
 Shader::~Shader() = default;
+void Shader::OnOptionChanged(const ShaderOption&) {}
 Chain DisplayChain(Config::DISPLAY_CHAIN_SECTION);
 Chain InternalChain(Config::INTERNAL_CHAIN_SECTION);
 Chain::Chain(const char* section) : m_section(section) {}
@@ -219,7 +227,12 @@ bool PlaySoundAsync(const char*) { return false; }
 size_t GetRuntimePageSize() { return static_cast<size_t>(sysconf(_SC_PAGESIZE)); }
 } // namespace PlatformMisc
 
+std::unique_ptr<InputSource> InputSource::CreateAndroidSource() { return nullptr; }
+
 std::unique_ptr<HTTPDownloader> HTTPDownloader::Create(std::string) { return nullptr; }
+void HTTPDownloader::CreateRequest(std::string, Request::Callback, ProgressCallback*) {}
+void HTTPDownloader::WaitForAllRequests() {}
+std::string HTTPDownloader::GetExtensionForContentType(const std::string&) { return {}; }
 
 RGBA8Image::RGBA8Image() = default;
 RGBA8Image::RGBA8Image(u32 width, u32 height) : Image(width, height) {}
