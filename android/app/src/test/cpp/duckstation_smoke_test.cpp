@@ -1,3 +1,5 @@
+#include "../../main/cpp/duckstation/chd_subchannel_q_validator.h"
+
 #include "imgui.h"
 #include "imgui_internal.h"
 
@@ -236,9 +238,90 @@ static void TestProtectedPageFaultRecoveryAndCrashChaining()
   std::printf("PASS: Protected page fault recovers and unhandled crash logs once\n");
 }
 
+static std::array<uint8_t, 12> MakeSubQ(uint8_t control_adr,
+                                        uint8_t track_bcd,
+                                        uint8_t index_bcd,
+                                        uint8_t rel_mm,
+                                        uint8_t rel_ss,
+                                        uint8_t rel_ff,
+                                        uint8_t abs_mm,
+                                        uint8_t abs_ss,
+                                        uint8_t abs_ff)
+{
+  std::array<uint8_t, 12> q = {
+      control_adr, track_bcd, index_bcd, rel_mm, rel_ss, rel_ff, 0x00, abs_mm, abs_ss, abs_ff, 0x00, 0x00};
+  const uint16_t crc = chd_subchannel::ComputeSubChannelQCRC(q);
+  q[10] = static_cast<uint8_t>(crc >> 8);
+  q[11] = static_cast<uint8_t>(crc & 0xFF);
+  return q;
+}
+
+static void TestChdSubchannelQValidation()
+{
+  using chd_subchannel::ValidateSubChannelQForSector;
+  using chd_subchannel::ValidationReason;
+
+  // 1. Valid MGS Disc 1 data sector (disc_lba 135261 -> 30:03:36, Track 1)
+  const std::array<uint8_t, 12> mgs_135261 = {
+      0x41, 0x01, 0x01, 0x30, 0x01, 0x36, 0x00, 0x30, 0x03, 0x36, 0x55, 0x75};
+  auto res = ValidateSubChannelQForSector(mgs_135261, true, 1, 135261);
+  assert(res.valid && res.reason == ValidationReason::Ok);
+
+  // 2. Valid Biohazard 2 Claire data sector (disc_lba 151 -> 00:02:01, Track 1)
+  const std::array<uint8_t, 12> bh2_151 = {
+      0x41, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x02, 0x01, 0x92, 0x42};
+  res = ValidateSubChannelQForSector(bh2_151, true, 1, 151);
+  assert(res.valid && res.reason == ValidationReason::Ok);
+
+  // 3. Valid audio sector (Track 2, disc_lba 266728 -> 59:16:28)
+  const auto audio_q = MakeSubQ(0x01, 0x02, 0x01, 0x00, 0x00, 0x00, 0x59, 0x16, 0x28);
+  res = ValidateSubChannelQForSector(audio_q, false, 2, 266728);
+  assert(res.valid && res.reason == ValidationReason::Ok);
+
+  // 4. All-zero 12 bytes -> rejected as AllZeroPayload
+  const std::array<uint8_t, 12> all_zero = {};
+  res = ValidateSubChannelQForSector(all_zero, true, 1, 135262);
+  assert(!res.valid && res.reason == ValidationReason::AllZeroPayload);
+
+  // 5. All-zero 10-byte payload with 0xFFFF CRC (MGS Disc 1 disc_lba 135262) -> rejected as AllZeroPayload
+  const std::array<uint8_t, 12> mgs_135262_blank = {
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF};
+  assert(chd_subchannel::IsSubChannelQCRCValid(mgs_135262_blank));
+  res = ValidateSubChannelQForSector(mgs_135262_blank, true, 1, 135262);
+  assert(!res.valid && res.reason == ValidationReason::AllZeroPayload);
+
+  // 6. CRC mismatch -> rejected as InvalidCRC
+  auto bad_crc = mgs_135261;
+  bad_crc[10] ^= 0x01;
+  res = ValidateSubChannelQForSector(bad_crc, true, 1, 135261);
+  assert(!res.valid && res.reason == ValidationReason::InvalidCRC);
+
+  // 7. Unsupported ADR (e.g. ADR=2 MCN) -> rejected as UnsupportedADR
+  const auto adr2_q = MakeSubQ(0x42, 0x01, 0x01, 0x30, 0x01, 0x36, 0x30, 0x03, 0x36);
+  res = ValidateSubChannelQForSector(adr2_q, true, 1, 135261);
+  assert(!res.valid && res.reason == ValidationReason::UnsupportedADR);
+
+  // 8. Control data bit mismatch (audio Q inside data track) -> rejected as ControlDataMismatch
+  const auto audio_in_data = MakeSubQ(0x01, 0x01, 0x01, 0x30, 0x01, 0x36, 0x30, 0x03, 0x36);
+  res = ValidateSubChannelQForSector(audio_in_data, true, 1, 135261);
+  assert(!res.valid && res.reason == ValidationReason::ControlDataMismatch);
+
+  // 9. Track mismatch -> rejected as TrackMismatch
+  const auto wrong_track = MakeSubQ(0x41, 0x02, 0x01, 0x30, 0x01, 0x36, 0x30, 0x03, 0x36);
+  res = ValidateSubChannelQForSector(wrong_track, true, 1, 135261);
+  assert(!res.valid && res.reason == ValidationReason::TrackMismatch);
+
+  // 10. Position mismatch (off by 1 frame) -> rejected as PositionMismatch
+  res = ValidateSubChannelQForSector(mgs_135261, true, 1, 135262);
+  assert(!res.valid && res.reason == ValidationReason::PositionMismatch);
+
+  std::printf("PASS: CHD SubChannelQ validation rejects all-zero, bad CRC, ADR, control, track, and position mismatches\n");
+}
+
 int main()
 {
   TestImGuiMultiFrameLifecycle();
   TestProtectedPageFaultRecoveryAndCrashChaining();
+  TestChdSubchannelQValidation();
   return 0;
 }

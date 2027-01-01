@@ -132,6 +132,17 @@ path = sys.argv[1]
 with open(path, "r", encoding="utf-8") as f:
     src = f.read().replace("\r\n", "\n")
 
+old_inc = """#include "cd_subchannel_replacement.h" """.rstrip()
+new_inc = """#include "cd_subchannel_replacement.h"
+#include "chd_subchannel_q_validator.h" """.rstrip()
+assert old_inc in src, "Include pattern not found in cd_image_chd.cpp"
+src = src.replace(old_inc, new_inc, 1)
+
+old_member = "  CDSubChannelReplacement m_sbi;"
+new_member = "  CDSubChannelReplacement m_sbi;\n  u32 m_invalid_subq_log_count = 0;"
+assert old_member in src, "m_sbi member not found in cd_image_chd.cpp"
+src = src.replace(old_member, new_member, 1)
+
 old = """  m_lba_count = disc_lba;
   AddLeadOutIndex();
 
@@ -154,31 +165,47 @@ new = """  m_lba_count = disc_lba;
     if (idx_it == m_indices.end())
       continue;
 
-    const LBA probe_lba = (idx_it->length > 1) ? 1 : 0;
-    u32 hunk_offset = 0;
-    if (!UpdateHunkBuffer(*idx_it, probe_lba, hunk_offset))
-      continue;
-
-    const u8* raw_sub = &m_hunk_buffer[hunk_offset + RAW_SECTOR_SIZE];
-    u8 deint_sub[ALL_SUBCODE_SIZE];
-    DeinterleaveSubcode(raw_sub, deint_sub);
-
-    SubChannelQ subq_deint{};
-    SubChannelQ subq_raw{};
-    std::memcpy(subq_deint.data.data(), deint_sub + (1 * SUBCHANNEL_BYTES_PER_FRAME), SUBCHANNEL_BYTES_PER_FRAME);
-    std::memcpy(subq_raw.data.data(), raw_sub + (1 * SUBCHANNEL_BYTES_PER_FRAME), SUBCHANNEL_BYTES_PER_FRAME);
-
+    const LBA probe_candidates[] = {
+      (idx_it->length > 1) ? 1u : 0u,
+      idx_it->length / 2u,
+      0u,
+    };
     const bool expected_data = (track.mode != TrackMode::Audio);
-    if (!subq_deint.IsCRCValid() && subq_raw.IsCRCValid() && subq_raw.IsData() == expected_data)
+    for (const LBA probe_lba : probe_candidates)
     {
-      track.submode = SubchannelMode::Raw;
-      for (Index& idx : m_indices)
+      u32 hunk_offset = 0;
+      if (!UpdateHunkBuffer(*idx_it, probe_lba, hunk_offset))
+        continue;
+
+      const u8* raw_sub = &m_hunk_buffer[hunk_offset + RAW_SECTOR_SIZE];
+      u8 deint_sub[ALL_SUBCODE_SIZE];
+      DeinterleaveSubcode(raw_sub, deint_sub);
+
+      SubChannelQ subq_deint{};
+      SubChannelQ subq_raw{};
+      std::memcpy(subq_deint.data.data(), deint_sub + (1 * SUBCHANNEL_BYTES_PER_FRAME), SUBCHANNEL_BYTES_PER_FRAME);
+      std::memcpy(subq_raw.data.data(), raw_sub + (1 * SUBCHANNEL_BYTES_PER_FRAME), SUBCHANNEL_BYTES_PER_FRAME);
+
+      const LBA disc_lba = idx_it->start_lba_on_disc + probe_lba;
+      const auto deint_res = chd_subchannel::ValidateSubChannelQForSector(
+        subq_deint.data, expected_data, track.track_number, disc_lba);
+      const auto raw_res = chd_subchannel::ValidateSubChannelQForSector(
+        subq_raw.data, expected_data, track.track_number, disc_lba);
+
+      if (!deint_res.valid && raw_res.valid)
       {
-        if (idx.track_number == track.track_number)
-          idx.submode = SubchannelMode::Raw;
+        track.submode = SubchannelMode::Raw;
+        for (Index& idx : m_indices)
+        {
+          if (idx.track_number == track.track_number)
+            idx.submode = SubchannelMode::Raw;
+        }
+        WARNING_LOG("[CDImageWarn] Track {} declares SUBTYPE:RW_RAW in CHD metadata, but subchannel data is non-interleaved (RW); treating as RW",
+                    track.track_number);
+        break;
       }
-      WARNING_LOG("[CDImageWarn] Track {} declares SUBTYPE:RW_RAW in CHD metadata, but subchannel data is non-interleaved (RW); treating as RW",
-                  track.track_number);
+      if (deint_res.valid)
+        break;
     }
   }
 
@@ -226,6 +253,38 @@ new = """  m_lba_count = disc_lba;
 
 assert old in src, "Pattern not found in cd_image_chd.cpp"
 src = src.replace(old, new, 1)
+
+old_read_subq = """  // P, Q, R, S, T, U, V, W
+  std::memcpy(subq->data.data(), real_subchannel_data + (1 * SUBCHANNEL_BYTES_PER_FRAME), SUBCHANNEL_BYTES_PER_FRAME);
+  return true;"""
+
+new_read_subq = """  // P, Q, R, S, T, U, V, W
+  std::memcpy(subq->data.data(), real_subchannel_data + (1 * SUBCHANNEL_BYTES_PER_FRAME), SUBCHANNEL_BYTES_PER_FRAME);
+
+  const LBA disc_lba = index.start_lba_on_disc + lba_in_index;
+  const bool expected_data = index.control.data;
+  const auto validation = chd_subchannel::ValidateSubChannelQForSector(
+    subq->data, expected_data, index.track_number, disc_lba);
+  if (!validation.valid)
+  {
+    if (m_invalid_subq_log_count < 10)
+    {
+      m_invalid_subq_log_count++;
+      WARNING_LOG(
+        "[CDImageWarn] Invalid CHD SubChannelQ at disc_lba={} (track={}, reason={}): "
+        "Q={:02X} {:02X} {:02X} {:02X} {:02X} {:02X} {:02X} {:02X} {:02X} {:02X} {:02X} {:02X}; "
+        "falling back to TOC-generated Q",
+        disc_lba, index.track_number, chd_subchannel::ReasonToString(validation.reason),
+        subq->data[0], subq->data[1], subq->data[2], subq->data[3],
+        subq->data[4], subq->data[5], subq->data[6], subq->data[7],
+        subq->data[8], subq->data[9], subq->data[10], subq->data[11]);
+    }
+    return CDImage::ReadSubChannelQ(subq, index, lba_in_index);
+  }
+  return true;"""
+
+assert old_read_subq in src, "ReadSubChannelQ pattern not found in cd_image_chd.cpp"
+src = src.replace(old_read_subq, new_read_subq, 1)
 
 with open(path, "w", encoding="utf-8", newline="\n") as f:
     f.write(src)
