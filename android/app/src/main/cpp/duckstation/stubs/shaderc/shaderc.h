@@ -14,6 +14,7 @@ typedef enum {
   shaderc_glsl_vertex_shader = 0,
   shaderc_glsl_fragment_shader = 1,
   shaderc_glsl_compute_shader = 2,
+  shaderc_glsl_geometry_shader = 3,
 } shaderc_shader_kind;
 
 typedef enum {
