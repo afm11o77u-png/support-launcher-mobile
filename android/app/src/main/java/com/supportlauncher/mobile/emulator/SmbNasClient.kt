@@ -31,9 +31,9 @@ data class NasConfig(
             .distinct()
 }
 
-data class NasListResult(
+data class NasListGamesResult(
     val connectedHost: String,
-    val files: List<NasRomFile>,
+    val games: List<NasPsGame>,
 )
 
 object SmbNasClient {
@@ -42,6 +42,7 @@ object SmbNasClient {
     private const val SMB_TIMEOUT_SEC = 5L
     private const val SMB_SO_TIMEOUT_SEC = 15L
     private const val DOWNLOAD_BUFFER_SIZE = 64 * 1024
+    private const val FILE_ATTRIBUTE_DIRECTORY = 0x10L
 
     const val ERROR_UNREACHABLE = "NAS につながりません（外では Tailscale をオンにしてください）"
 
@@ -75,6 +76,11 @@ object SmbNasClient {
         return folderPath.trim()
             .replace('/', '\\')
             .trim('\\')
+    }
+
+    private fun joinSmbPath(base: String, child: String): String {
+        val cleanChild = child.trim().replace('/', '\\').trim('\\')
+        return if (base.isEmpty()) cleanChild else "$base\\$cleanChild"
     }
 
     private fun <T> withConnectedShare(
@@ -145,57 +151,121 @@ object SmbNasClient {
         throw lastAuthOrShareError ?: IOException(ERROR_UNREACHABLE)
     }
 
-    fun listPsRomFiles(config: NasConfig): NasListResult {
+    private fun readRemoteFileToLocal(
+        share: DiskShare,
+        remotePath: String,
+        destFile: File,
+        onBytesRead: (Long) -> Unit,
+        isCancelled: () -> Boolean,
+    ) {
+        val smbFile = share.openFile(
+            remotePath,
+            EnumSet.of(AccessMask.GENERIC_READ),
+            null,
+            SMB2ShareAccess.ALL,
+            SMB2CreateDisposition.FILE_OPEN,
+            null,
+        )
+        smbFile.use { remote ->
+            remote.inputStream.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    val buffer = ByteArray(DOWNLOAD_BUFFER_SIZE)
+                    while (true) {
+                        if (isCancelled()) {
+                            throw CancellationException("ダウンロードがキャンセルされました")
+                        }
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        onBytesRead(read.toLong())
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Lists 1-folder-per-game directories under `config.folderPath` (read-only),
+     * builds the PS game catalog, and caches missing `.png` boxarts into `psBoxartsDir`.
+     */
+    fun listPsRomGames(
+        config: NasConfig,
+        psBoxartsDir: File? = null,
+    ): NasListGamesResult {
         return withConnectedShare(config) { host, share, folder ->
             if (folder.isNotEmpty() && !share.folderExists(folder)) {
                 throw IOException("NAS のフォルダ「$folder」が見つかりません")
             }
-            val entries = share.list(folder)
-            val files = entries.mapNotNull { info ->
-                val name = info.fileName
-                if (name == "." || name == "..") return@mapNotNull null
-                // Skip directories (FILE_ATTRIBUTE_DIRECTORY = 0x10)
-                if ((info.fileAttributes and 0x10L) != 0L) return@mapNotNull null
-                NasRomFile(fileName = name, sizeBytes = info.endOfFile)
+
+            val topEntries = share.list(folder)
+            val folderListings = mutableListOf<NasFolderListing>()
+
+            for (entry in topEntries) {
+                val subName = entry.fileName
+                if ((entry.fileAttributes and FILE_ATTRIBUTE_DIRECTORY) == 0L) continue
+                if (PsNasCatalog.isSkippableFolderName(subName)) continue
+
+                val subPath = joinSmbPath(folder, subName)
+                val subEntries = runCatching { share.list(subPath) }.getOrNull() ?: continue
+                val files = subEntries.mapNotNull { info ->
+                    val name = info.fileName
+                    if (name == "." || name == "..") return@mapNotNull null
+                    if ((info.fileAttributes and FILE_ATTRIBUTE_DIRECTORY) != 0L) return@mapNotNull null
+                    NasRomFile(fileName = name, sizeBytes = info.endOfFile)
+                }
+                folderListings.add(NasFolderListing(folderName = subName, files = files))
             }
-            NasListResult(connectedHost = host, files = files)
+
+            val games = PsNasCatalog.buildCatalogFromFolders(folderListings)
+
+            if (psBoxartsDir != null) {
+                psBoxartsDir.mkdirs()
+                for (game in games) {
+                    val pngName = game.boxartFileName ?: continue
+                    val destPng = File(psBoxartsDir, "${game.gameId}.png")
+                    if (destPng.isFile && destPng.length() > 0L) continue
+
+                    val tmpPng = File(psBoxartsDir, ".tmp_${System.nanoTime()}.png")
+                    val remotePngPath = joinSmbPath(joinSmbPath(folder, game.folderName), pngName)
+                    val ok = runCatching {
+                        readRemoteFileToLocal(
+                            share = share,
+                            remotePath = remotePngPath,
+                            destFile = tmpPng,
+                            onBytesRead = {},
+                            isCancelled = { false },
+                        )
+                        if (tmpPng.isFile && tmpPng.length() > 0L) {
+                            if (destPng.exists()) destPng.delete()
+                            if (!tmpPng.renameTo(destPng)) {
+                                tmpPng.copyTo(destPng, overwrite = true)
+                                tmpPng.delete()
+                            }
+                        } else {
+                            tmpPng.delete()
+                        }
+                    }.isSuccess
+                    if (!ok) {
+                        tmpPng.delete()
+                    }
+                }
+            }
+
+            NasListGamesResult(connectedHost = host, games = games)
         }
     }
 
     fun downloadFileReadOnly(
         config: NasConfig,
         preferredHost: String?,
-        remoteFileName: String,
+        remoteRelativePath: String,
         destFile: File,
         onBytesRead: (Long) -> Unit,
         isCancelled: () -> Boolean,
     ): String {
         return withConnectedShare(config, preferredHost) { host, share, folder ->
-            val remotePath = if (folder.isEmpty()) remoteFileName else "$folder\\$remoteFileName"
-            val smbFile = share.openFile(
-                remotePath,
-                EnumSet.of(AccessMask.GENERIC_READ),
-                null,
-                SMB2ShareAccess.ALL,
-                SMB2CreateDisposition.FILE_OPEN,
-                null,
-            )
-            smbFile.use { remote ->
-                remote.inputStream.use { input ->
-                    FileOutputStream(destFile).use { output ->
-                        val buffer = ByteArray(DOWNLOAD_BUFFER_SIZE)
-                        while (true) {
-                            if (isCancelled()) {
-                                throw CancellationException("ダウンロードがキャンセルされました")
-                            }
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                            onBytesRead(read.toLong())
-                        }
-                    }
-                }
-            }
+            val remotePath = joinSmbPath(folder, remoteRelativePath)
+            readRemoteFileToLocal(share, remotePath, destFile, onBytesRead, isCancelled)
             host
         }
     }

@@ -10,19 +10,26 @@ data class NasRomFile(
     val sizeBytes: Long,
 )
 
+data class NasFolderListing(
+    val folderName: String,
+    val files: List<NasRomFile>,
+)
+
 data class NasPsGame(
     val gameId: String,
     val title: String,
+    val folderName: String,
     val files: List<NasRomFile>,
+    val boxartFileName: String? = null,
+    val launchFileName: String? = null,
     val totalSizeBytes: Long,
-    val hasArchive: Boolean,
 )
 
 object PsNasCatalog {
-    val SUPPORTED_NAS_EXTENSIONS = setOf("rar", "zip", "7z", "chd", "iso", "cue")
-    val ARCHIVE_EXTENSIONS = setOf("rar", "zip", "7z")
-    val LAUNCHABLE_EXTENSIONS = setOf("cue", "chd", "iso")
+    val NAS_ROM_EXTENSIONS = setOf("m3u", "chd", "cue", "bin", "iso", "img", "sub")
+    val LAUNCHABLE_EXTENSIONS = setOf("m3u", "chd", "cue", "iso")
 
+    private const val CATALOG_VERSION = 2
     private const val INSTALLED_MANIFEST_FILE = ".nas_installed.json"
     private const val SPACE_HEADROOM_BYTES = 100L * 1024L * 1024L
 
@@ -42,52 +49,106 @@ object PsNasCatalog {
         return MULTI_SPACE_REGEX.replace(noSerial, " ").trim()
     }
 
-    fun groupNasPsFiles(files: List<NasRomFile>): List<NasPsGame> {
-        val eligible = files.filter { file ->
-            val name = file.fileName.trim()
-            if (name.isEmpty() || name.startsWith(".")) return@filter false
-            val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-            ext in SUPPORTED_NAS_EXTENSIONS
-        }
+    fun isSkippableFolderName(folderName: String): Boolean {
+        val trimmed = folderName.trim()
+        return trimmed.isEmpty() ||
+            trimmed == "." ||
+            trimmed == ".." ||
+            trimmed.startsWith(".") ||
+            trimmed == "@eaDir" ||
+            trimmed.equals("#recycle", ignoreCase = true)
+    }
 
-        val grouped = linkedMapOf<String, MutableList<NasRomFile>>()
-        for (file in eligible) {
-            val stem = file.fileName.substringBeforeLast('.')
-            val baseKey = stripDiscTag(stem).ifBlank { stem }
-            grouped.getOrPut(baseKey) { mutableListOf() }.add(file)
-        }
+    /**
+     * Selects the launch file inside a game folder:
+     * 1. .m3u (preferring <preferredStem>.m3u)
+     * 2. .chd (preferring <preferredStem>.chd, else lowest disc number)
+     * 3. .cue (preferring <preferredStem>.cue, else lowest disc number)
+     * 4. .iso (preferring <preferredStem>.iso, else lowest disc number)
+     */
+    fun selectLaunchFileName(fileNames: List<String>, preferredStem: String? = null): String? {
+        val cleanNames = fileNames.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanNames.isEmpty()) return null
 
-        return grouped.entries.map { (baseKey, groupFiles) ->
-            val sortedFiles = groupFiles.sortedWith(
-                compareBy<NasRomFile> { extractDiscNumber(it.fileName.substringBeforeLast('.')) }
+        val preferred = preferredStem?.trim()?.takeIf { it.isNotEmpty() }
+        val priority = listOf("m3u", "chd", "cue", "iso")
+        for (ext in priority) {
+            val candidates = cleanNames
+                .filter { it.substringAfterLast('.', "").lowercase(Locale.ROOT) == ext }
+                .sortedWith(
+                    compareBy<String> { extractDiscNumber(it.substringBeforeLast('.')) }
+                        .thenBy { it.lowercase(Locale.ROOT) },
+                )
+            if (candidates.isNotEmpty()) {
+                if (preferred != null) {
+                    val exact = candidates.firstOrNull {
+                        it.substringBeforeLast('.').equals(preferred, ignoreCase = true)
+                    }
+                    if (exact != null) return exact
+                }
+                return candidates.first()
+            }
+        }
+        return null
+    }
+
+    /**
+     * Builds the PS game catalog from 1-folder-per-game listings under `整理済みROM`.
+     * Folder name is used directly as the game title and gameId.
+     */
+    fun buildCatalogFromFolders(folders: List<NasFolderListing>): List<NasPsGame> {
+        val games = mutableListOf<NasPsGame>()
+        for (folder in folders) {
+            val folderName = folder.folderName.trim()
+            if (isSkippableFolderName(folderName)) continue
+
+            val visibleFiles = folder.files.filter { file ->
+                val name = file.fileName.trim()
+                name.isNotEmpty() && !name.startsWith(".")
+            }
+
+            val romFiles = visibleFiles.filter { file ->
+                val ext = file.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                ext in NAS_ROM_EXTENSIONS
+            }.sortedWith(
+                compareBy<NasRomFile> {
+                    val ext = it.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    if (ext == "m3u") 0 else 1
+                }.thenBy { extractDiscNumber(it.fileName.substringBeforeLast('.')) }
                     .thenBy { it.fileName.lowercase(Locale.ROOT) },
             )
-            val totalSize = sortedFiles.sumOf { it.sizeBytes.coerceAtLeast(0L) }
-            val hasArchive = sortedFiles.any {
-                it.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT) in ARCHIVE_EXTENSIONS
-            }
-            val title = RomLibraryManager.formatDisplayTitle("$baseKey.cue").ifBlank { baseKey }
-            NasPsGame(
-                gameId = baseKey,
-                title = title,
-                files = sortedFiles,
-                totalSizeBytes = totalSize,
-                hasArchive = hasArchive,
+
+            val launchFileName = selectLaunchFileName(
+                romFiles.map { it.fileName },
+                preferredStem = folderName,
+            ) ?: continue
+
+            val pngFiles = visibleFiles
+                .filter { it.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT) == "png" }
+                .sortedBy { it.fileName.lowercase(Locale.ROOT) }
+            val boxartFileName = pngFiles.firstOrNull {
+                it.fileName.substringBeforeLast('.').equals(folderName, ignoreCase = true)
+            }?.fileName ?: pngFiles.firstOrNull()?.fileName
+
+            val totalSize = romFiles.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            games.add(
+                NasPsGame(
+                    gameId = folderName,
+                    title = folderName,
+                    folderName = folderName,
+                    files = romFiles,
+                    boxartFileName = boxartFileName,
+                    launchFileName = launchFileName,
+                    totalSizeBytes = totalSize,
+                ),
             )
-        }.sortedBy { it.title.lowercase(Locale.ROOT) }
+        }
+        return games.sortedBy { it.title.lowercase(Locale.ROOT) }
     }
 
     fun estimateRequiredBytes(files: List<NasRomFile>): Long {
         val total = files.sumOf { it.sizeBytes.coerceAtLeast(0L) }
-        val hasArchive = files.any {
-            it.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT) in ARCHIVE_EXTENSIONS
-        }
-        return if (hasArchive) {
-            val maxArchive = files.maxOfOrNull { it.sizeBytes.coerceAtLeast(0L) } ?: 0L
-            (total * 22L) / 10L + maxArchive + SPACE_HEADROOM_BYTES
-        } else {
-            total + SPACE_HEADROOM_BYTES
-        }
+        return total + SPACE_HEADROOM_BYTES
     }
 
     fun formatBytesMb(bytes: Long): String {
@@ -111,14 +172,20 @@ object PsNasCatalog {
                 JSONObject().apply {
                     put("gameId", game.gameId)
                     put("title", game.title)
+                    put("folderName", game.folderName)
+                    if (game.boxartFileName != null) {
+                        put("boxartFileName", game.boxartFileName)
+                    }
+                    if (game.launchFileName != null) {
+                        put("launchFileName", game.launchFileName)
+                    }
                     put("totalSizeBytes", game.totalSizeBytes)
-                    put("hasArchive", game.hasArchive)
                     put("files", filesArr)
                 },
             )
         }
         return JSONObject().apply {
-            put("version", 1)
+            put("version", CATALOG_VERSION)
             put("games", arr)
         }.toString()
     }
@@ -127,6 +194,7 @@ object PsNasCatalog {
         if (json.isNullOrBlank()) return emptyList()
         return runCatching {
             val root = JSONObject(json)
+            if (root.optInt("version", 0) != CATALOG_VERSION) return@runCatching emptyList()
             val arr = root.optJSONArray("games") ?: return@runCatching emptyList()
             val out = mutableListOf<NasPsGame>()
             for (i in 0 until arr.length()) {
@@ -134,6 +202,9 @@ object PsNasCatalog {
                 val gameId = obj.optString("gameId", "").trim()
                 if (gameId.isEmpty()) continue
                 val title = obj.optString("title", gameId).ifBlank { gameId }
+                val folderName = obj.optString("folderName", gameId).ifBlank { gameId }
+                val boxartFileName = obj.optString("boxartFileName", "").trim().ifEmpty { null }
+                val launchFileName = obj.optString("launchFileName", "").trim().ifEmpty { null }
                 val filesArr = obj.optJSONArray("files") ?: JSONArray()
                 val files = mutableListOf<NasRomFile>()
                 for (j in 0 until filesArr.length()) {
@@ -145,11 +216,17 @@ object PsNasCatalog {
                 }
                 if (files.isNotEmpty()) {
                     val totalSize = obj.optLong("totalSizeBytes", files.sumOf { it.sizeBytes })
-                    val hasArchive = obj.optBoolean(
-                        "hasArchive",
-                        files.any { it.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT) in ARCHIVE_EXTENSIONS },
+                    out.add(
+                        NasPsGame(
+                            gameId = gameId,
+                            title = title,
+                            folderName = folderName,
+                            files = files,
+                            boxartFileName = boxartFileName,
+                            launchFileName = launchFileName,
+                            totalSizeBytes = totalSize,
+                        ),
                     )
-                    out.add(NasPsGame(gameId, title, files, totalSize, hasArchive))
                 }
             }
             out
@@ -221,7 +298,7 @@ object PsNasCatalog {
 
     /**
      * Deletes a single PS game from emulator/roms/ps/ (including .m3u disc targets and .cue .bin files).
-     * Never deletes NAS files or PS memory cards in emulator/saves/ps/.
+     * Never deletes NAS files, boxarts, or PS memory cards in emulator/saves/ps/.
      */
     fun deleteLocalPsGame(filesDir: File, launchFileName: String): Boolean {
         val psRomsDir = EmulatorPaths.romsDir(filesDir, EmulatorConsole.PS)

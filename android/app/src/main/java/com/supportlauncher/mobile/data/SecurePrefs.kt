@@ -92,8 +92,17 @@ class SecurePrefs(context: Context) {
             .apply()
 
     var nasFolderPath: String
-        get() = prefs.getString(KEY_NAS_FOLDER_PATH, DEFAULT_NAS_FOLDER_PATH)
-            .orEmpty().ifBlank { DEFAULT_NAS_FOLDER_PATH }
+        get() {
+            val raw = prefs.getString(KEY_NAS_FOLDER_PATH, DEFAULT_NAS_FOLDER_PATH)
+                .orEmpty().trim()
+            if (raw.isEmpty() || raw == LEGACY_DEFAULT_NAS_FOLDER_PATH) {
+                if (raw == LEGACY_DEFAULT_NAS_FOLDER_PATH) {
+                    prefs.edit().putString(KEY_NAS_FOLDER_PATH, DEFAULT_NAS_FOLDER_PATH).apply()
+                }
+                return DEFAULT_NAS_FOLDER_PATH
+            }
+            return raw
+        }
         set(value) = prefs.edit()
             .putString(KEY_NAS_FOLDER_PATH, value.trim().ifBlank { DEFAULT_NAS_FOLDER_PATH })
             .apply()
@@ -140,7 +149,8 @@ class SecurePrefs(context: Context) {
         const val DEFAULT_NAS_HOST_PRIMARY = "192.168.1.3"
         const val DEFAULT_NAS_HOST_SECONDARY = "100.96.151.51"
         const val DEFAULT_NAS_SHARE_NAME = "Public"
-        const val DEFAULT_NAS_FOLDER_PATH = "ROM(PS)"
+        const val DEFAULT_NAS_FOLDER_PATH = "整理済みROM"
+        private const val LEGACY_DEFAULT_NAS_FOLDER_PATH = "ROM(PS)"
         private const val KEY_CLIENT_ID = "client_id"
         private const val KEY_CLIENT_SECRET = "client_secret"
         private const val KEY_FOLDER_NAME = "folder_name"

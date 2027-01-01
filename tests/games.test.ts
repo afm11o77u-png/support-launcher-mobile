@@ -192,4 +192,45 @@ describe("games domain", () => {
     expect(state!.roms[0].sizeBytes).toBe(820000000);
     expect(state!.roms[1].onDevice).toBe(true);
   });
+
+  it("searches PS games with hiragana, katakana, and ASCII queries", () => {
+    const psRoms: RomEntry[] = [
+      {
+        console: "ps",
+        fileName: "ゼノギアス.nas",
+        title: "ゼノギアス",
+        boxartUrl: "https://appassets.androidplatform.net/boxarts/ps/%E3%82%BC%E3%83%8E%E3%82%AE%E3%82%A2%E3%82%B9.png",
+        isFavorite: false,
+        lastPlayedAt: 0,
+        hasSave: false,
+        onDevice: false,
+        fromNas: true,
+        nasGameId: "ゼノギアス",
+      },
+      {
+        console: "ps",
+        fileName: "バイオハザード2 クレア編.m3u",
+        title: "バイオハザード2 クレア編",
+        boxartUrl: "",
+        isFavorite: false,
+        lastPlayedAt: 1000,
+        hasSave: false,
+        onDevice: true,
+      },
+      {
+        console: "ps",
+        fileName: "YAKATA.nas",
+        title: "YAKATA",
+        boxartUrl: "",
+        isFavorite: false,
+        lastPlayedAt: 0,
+        hasSave: false,
+        onDevice: false,
+      },
+    ];
+    expect(filterRoms(psRoms, { consoleFilter: "ps", query: "ぜのぎあす", favoritesOnly: false })).toHaveLength(1);
+    expect(filterRoms(psRoms, { consoleFilter: "ps", query: "ゼノ", favoritesOnly: false })).toHaveLength(1);
+    expect(filterRoms(psRoms, { consoleFilter: "ps", query: "ばいお くれあ", favoritesOnly: false })).toHaveLength(1);
+    expect(filterRoms(psRoms, { consoleFilter: "ps", query: "yakata", favoritesOnly: false })).toHaveLength(1);
+  });
 });

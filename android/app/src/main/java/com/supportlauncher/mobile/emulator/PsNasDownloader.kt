@@ -4,7 +4,6 @@ import android.os.StatFs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.Locale
 import java.util.concurrent.CancellationException
 
 class PsNasDownloader(
@@ -48,27 +47,28 @@ class PsNasDownloader(
 
         val stagingDir = File(EmulatorPaths.tempDir(filesDir), "ps_nas_${System.nanoTime()}")
         val downloadDir = File(stagingDir, "downloads").apply { mkdirs() }
-        val extractedDir = File(stagingDir, "extracted").apply { mkdirs() }
         val psRomsDir = EmulatorPaths.romsDir(filesDir, EmulatorConsole.PS).apply { mkdirs() }
+        val psBoxartsDir = EmulatorPaths.boxartsDir(filesDir, EmulatorConsole.PS).apply { mkdirs() }
 
         try {
             val totalBytes = game.totalSizeBytes.coerceAtLeast(1L)
             var downloadedSoFar = 0L
             var activeHost = preferredHost
-            val discCount = game.files.size
+            val fileCount = game.files.size
 
             for ((index, nasFile) in game.files.withIndex()) {
                 if (cancelRequested) throw CancellationException("キャンセルしました")
 
-                val discLabel = if (discCount > 1) " (${index + 1}/$discCount)" else ""
+                val fileLabel = if (fileCount > 1) " (${index + 1}/$fileCount)" else ""
                 val localDownloadFile = File(downloadDir, nasFile.fileName)
+                val remoteRelativePath = "${game.folderName}\\${nasFile.fileName}"
                 var lastReportMs = 0L
 
                 onProgress(
                     PackInstallProgress(
                         console = EmulatorConsole.PS,
                         phase = "download",
-                        message = "${game.title}$discLabel をダウンロード中… (${PsNasCatalog.formatBytesMb(downloadedSoFar)} MB / ${PsNasCatalog.formatBytesMb(totalBytes)} MB)",
+                        message = "${game.title}$fileLabel をダウンロード中… (${PsNasCatalog.formatBytesMb(downloadedSoFar)} MB / ${PsNasCatalog.formatBytesMb(totalBytes)} MB)",
                         percent = ((downloadedSoFar * 100L) / totalBytes).toInt().coerceIn(0, 99),
                         indeterminate = game.totalSizeBytes <= 0L,
                         active = true,
@@ -78,7 +78,7 @@ class PsNasDownloader(
                 activeHost = SmbNasClient.downloadFileReadOnly(
                     config = config,
                     preferredHost = activeHost,
-                    remoteFileName = nasFile.fileName,
+                    remoteRelativePath = remoteRelativePath,
                     destFile = localDownloadFile,
                     onBytesRead = { delta ->
                         downloadedSoFar += delta
@@ -94,7 +94,7 @@ class PsNasDownloader(
                                 PackInstallProgress(
                                     console = EmulatorConsole.PS,
                                     phase = "download",
-                                    message = "${game.title}$discLabel をダウンロード中… (${PsNasCatalog.formatBytesMb(downloadedSoFar)} MB / ${PsNasCatalog.formatBytesMb(totalBytes)} MB)",
+                                    message = "${game.title}$fileLabel をダウンロード中… (${PsNasCatalog.formatBytesMb(downloadedSoFar)} MB / ${PsNasCatalog.formatBytesMb(totalBytes)} MB)",
                                     percent = pct,
                                     indeterminate = game.totalSizeBytes <= 0L,
                                     active = true,
@@ -106,48 +106,46 @@ class PsNasDownloader(
                 )
 
                 if (cancelRequested) throw CancellationException("キャンセルしました")
+            }
 
-                onProgress(
-                    PackInstallProgress(
-                        console = EmulatorConsole.PS,
-                        phase = "extract",
-                        message = "${game.title}$discLabel を展開中…",
-                        percent = 95,
-                        indeterminate = true,
-                        active = true,
-                    ),
-                )
-
-                val ext = nasFile.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                when (ext) {
-                    "rar" -> ArchiveExtractor.extractFlatRar(
-                        localDownloadFile,
-                        extractedDir,
-                        isCancelled = { cancelRequested },
-                    )
-                    "zip" -> ArchiveExtractor.extractFlatZip(
-                        localDownloadFile,
-                        extractedDir,
-                        isCancelled = { cancelRequested },
-                    )
-                    "7z" -> ArchiveExtractor.extractFlat7z(
-                        localDownloadFile,
-                        extractedDir,
-                        isCancelled = { cancelRequested },
-                    )
-                    else -> {
-                        val dest = File(extractedDir, nasFile.fileName)
-                        if (!localDownloadFile.renameTo(dest)) {
-                            localDownloadFile.copyTo(dest, overwrite = true)
+            // Ensure the folder's .png boxart is also copied to app boxarts/ps/
+            val pngName = game.boxartFileName
+            if (pngName != null) {
+                val destPng = File(psBoxartsDir, "${game.gameId}.png")
+                if (!destPng.isFile || destPng.length() == 0L) {
+                    val tmpPng = File(stagingDir, "boxart.png")
+                    runCatching {
+                        SmbNasClient.downloadFileReadOnly(
+                            config = config,
+                            preferredHost = activeHost,
+                            remoteRelativePath = "${game.folderName}\\$pngName",
+                            destFile = tmpPng,
+                            onBytesRead = {},
+                            isCancelled = { cancelRequested },
+                        )
+                        if (tmpPng.isFile && tmpPng.length() > 0L) {
+                            moveFileReplacing(tmpPng, destPng)
                         }
                     }
                 }
-                localDownloadFile.delete()
             }
 
             if (cancelRequested) throw CancellationException("キャンセルしました")
 
-            val launchFileName = finalizeExtractedFiles(game, extractedDir, psRomsDir)
+            val downloadedFiles = downloadDir.listFiles()?.filter { it.isFile } ?: emptyList()
+            if (downloadedFiles.isEmpty()) {
+                throw IllegalStateException("ダウンロードされたファイルが見つかりませんでした")
+            }
+
+            val launchFileName = PsNasCatalog.selectLaunchFileName(
+                downloadedFiles.map { it.name },
+                preferredStem = game.folderName,
+            ) ?: throw IllegalStateException("起動可能な PS ファイル（.m3u / .chd / .cue / .iso）が見つかりませんでした")
+
+            for (src in downloadedFiles) {
+                moveFileReplacing(src, File(psRomsDir, src.name))
+            }
+
             PsNasCatalog.recordInstalledGame(psRomsDir, game.gameId, launchFileName)
 
             onProgress(
@@ -192,47 +190,12 @@ class PsNasDownloader(
         }
     }
 
-    private fun finalizeExtractedFiles(
-        game: NasPsGame,
-        extractedDir: File,
-        psRomsDir: File,
-    ): String {
-        val allExtracted = extractedDir.listFiles()?.filter { it.isFile } ?: emptyList()
-        if (allExtracted.isEmpty()) {
-            throw IllegalStateException("展開後のファイルが見つかりませんでした")
+    private fun moveFileReplacing(src: File, dest: File) {
+        if (dest.exists()) dest.delete()
+        if (!src.renameTo(dest)) {
+            src.copyTo(dest, overwrite = true)
+            src.delete()
         }
-
-        val launchables = allExtracted.filter {
-            it.extension.lowercase(Locale.ROOT) in PsNasCatalog.LAUNCHABLE_EXTENSIONS
-        }.sortedWith(
-            compareBy<File> { PsNasCatalog.extractDiscNumber(it.nameWithoutExtension) }
-                .thenBy { it.name.lowercase(Locale.ROOT) },
-        )
-
-        if (launchables.isEmpty()) {
-            throw IllegalStateException("起動可能な PS ファイル（.cue / .chd / .iso）が見つかりませんでした")
-        }
-
-        val launchFileName = if (launchables.size > 1) {
-            val safeM3uStem = game.gameId.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().ifEmpty { "ps_game" }
-            val m3uName = "$safeM3uStem.m3u"
-            val m3uFile = File(extractedDir, m3uName)
-            m3uFile.writeText(launchables.joinToString("\n") { it.name } + "\n", Charsets.UTF_8)
-            m3uName
-        } else {
-            launchables.first().name
-        }
-
-        val filesToMove = extractedDir.listFiles()?.filter { it.isFile } ?: emptyList()
-        for (src in filesToMove) {
-            val dest = File(psRomsDir, src.name)
-            if (dest.exists()) dest.delete()
-            if (!src.renameTo(dest)) {
-                src.copyTo(dest, overwrite = true)
-                src.delete()
-            }
-        }
-        return launchFileName
     }
 
     private fun availableStorageBytes(dir: File): Long {

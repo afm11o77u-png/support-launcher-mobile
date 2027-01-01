@@ -86,12 +86,6 @@ object RomLibraryManager {
             for (romFile in romFiles) {
                 val stem = romFile.nameWithoutExtension
                 val displayTitle = formatDisplayTitle(romFile.name)
-                val boxart = boxartByStem[stem] ?: boxartByLowerTitle[displayTitle.lowercase(Locale.ROOT)]
-                val boxartUrl = if (boxart != null) {
-                    "https://appassets.androidplatform.net/boxarts/${console.id}/${Uri.encode(boxart.name)}"
-                } else {
-                    ""
-                }
                 val key = EmulatorPrefs.gameKey(console, romFile.name)
                 val lastPlayed = recent[key] ?: 0L
                 val sramExists = if (console == EmulatorConsole.PS) {
@@ -113,11 +107,21 @@ object RomLibraryManager {
                     }
                 }
 
+                val effectiveTitle = matchedNasGame?.title ?: displayTitle
+                val boxart = boxartByStem[stem]
+                    ?: matchedNasGame?.let { boxartByStem[it.gameId] }
+                    ?: boxartByLowerTitle[effectiveTitle.lowercase(Locale.ROOT)]
+                val boxartUrl = if (boxart != null) {
+                    "https://appassets.androidplatform.net/boxarts/${console.id}/${Uri.encode(boxart.name)}"
+                } else {
+                    ""
+                }
+
                 romsArray.put(
                     JSONObject().apply {
                         put("console", console.id)
                         put("fileName", romFile.name)
-                        put("title", displayTitle)
+                        put("title", effectiveTitle)
                         put("boxartUrl", boxartUrl)
                         put("isFavorite", key in favorites)
                         put("lastPlayedAt", lastPlayed)

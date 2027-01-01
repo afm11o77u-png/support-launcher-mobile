@@ -1116,15 +1116,15 @@ class MainActivity : AppCompatActivity() {
         binding.btnTestNasConnection.isEnabled = false
         binding.tvNasConnectionStatus.text = "NAS に接続テスト中…"
         val config = currentNasConfig()
+        val psBoxartsDir = EmulatorPaths.boxartsDir(filesDir, EmulatorConsole.PS)
         lifecycleScope.launch(Dispatchers.IO) {
-            val result = runCatching { SmbNasClient.listPsRomFiles(config) }
+            val result = runCatching { SmbNasClient.listPsRomGames(config, psBoxartsDir) }
             withContext(Dispatchers.Main) {
                 binding.btnTestNasConnection.isEnabled = true
                 result.onSuccess { res ->
-                    val games = PsNasCatalog.groupNasPsFiles(res.files)
-                    cache.writeNasPsCatalogJson(PsNasCatalog.serializeCatalog(games))
+                    cache.writeNasPsCatalogJson(PsNasCatalog.serializeCatalog(res.games))
                     prefs.nasLastConnectedHost = res.connectedHost
-                    val status = "接続成功: ${res.connectedHost}（${games.size} 本のゲームを検出）"
+                    val status = "接続成功: ${res.connectedHost}（${res.games.size} 本のゲームを検出）"
                     prefs.nasConnectionStatus = status
                     binding.tvNasConnectionStatus.text = status
                     pushGamesStateToWebView()
@@ -1839,13 +1839,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshNasPsCatalogAsync() {
         val config = currentNasConfig()
+        val psBoxartsDir = EmulatorPaths.boxartsDir(filesDir, EmulatorConsole.PS)
         lifecycleScope.launch(Dispatchers.IO) {
-            val result = runCatching { SmbNasClient.listPsRomFiles(config) }
+            val result = runCatching { SmbNasClient.listPsRomGames(config, psBoxartsDir) }
             result.onSuccess { res ->
-                val games = PsNasCatalog.groupNasPsFiles(res.files)
-                cache.writeNasPsCatalogJson(PsNasCatalog.serializeCatalog(games))
+                cache.writeNasPsCatalogJson(PsNasCatalog.serializeCatalog(res.games))
                 prefs.nasLastConnectedHost = res.connectedHost
-                val status = "接続先: ${res.connectedHost}（${games.size} 本）"
+                val status = "接続先: ${res.connectedHost}（${res.games.size} 本）"
                 prefs.nasConnectionStatus = status
                 withContext(Dispatchers.Main) {
                     if (!isDestroyed && !isFinishing) {
