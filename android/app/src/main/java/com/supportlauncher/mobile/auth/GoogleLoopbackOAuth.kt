@@ -50,7 +50,7 @@ class GoogleLoopbackOAuth(
         val expectedState = randomBase64Url(24)
 
         val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
-        serverSocket.soTimeout = 180_000
+        serverSocket.soTimeout = LOOPBACK_WAIT_TIMEOUT_MS
         val port = serverSocket.localPort
         val redirectUri = "http://127.0.0.1:$port"
 
@@ -67,17 +67,18 @@ class GoogleLoopbackOAuth(
             .appendQueryParameter("prompt", "consent")
             .build()
 
-        withContext(Dispatchers.Main) {
-            val customTabs = CustomTabsIntent.Builder().setShowTitle(true).build()
-            customTabs.launchUrl(context, authUrl)
-        }
-
+        LoopbackOAuthForegroundService.start(context)
         val authCode = try {
+            withContext(Dispatchers.Main) {
+                val customTabs = CustomTabsIntent.Builder().setShowTitle(true).build()
+                customTabs.launchUrl(context, authUrl)
+            }
             waitForAuthCode(serverSocket, expectedState)
         } catch (e: Exception) {
             Log.e(LOG_TAG, "Failed while waiting for OAuth callback: ${e.javaClass.simpleName}: ${e.message}", e)
             throw e
         } finally {
+            LoopbackOAuthForegroundService.stop(context)
             runCatching { serverSocket.close() }
         }
 
@@ -147,6 +148,7 @@ class GoogleLoopbackOAuth(
         if (refresh.isNotBlank()) prefs.refreshToken = refresh
         prefs.tokenExpiresAtMs = System.currentTimeMillis() + expiresIn * 1000L
         prefs.grantedScopes = grantedScope
+        prefs.recordAuthSuccess(SecurePrefs.AUTH_METHOD_LOOPBACK)
     }
 
     private fun refreshAccessToken(
@@ -175,6 +177,7 @@ class GoogleLoopbackOAuth(
             if (refreshedScope.isNotBlank()) {
                 prefs.grantedScopes = refreshedScope
             }
+            prefs.recordAuthSuccess(SecurePrefs.AUTH_METHOD_LOOPBACK)
         }
         return access
     }
@@ -221,6 +224,9 @@ class GoogleLoopbackOAuth(
         const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
         const val DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
         const val OAUTH_SCOPES = DRIVE_FILE_SCOPE
+        const val LOOPBACK_WAIT_TIMEOUT_MS = 20_000
+        const val LOOPBACK_TIMEOUT_MESSAGE =
+            "ブラウザーからアプリに戻れませんでした。Chrome の『常に安全な接続を使用する』をオフにするか、標準のサインインを使ってください。"
         private const val LOG_TAG = "OAuth"
         private const val CLIENT_READ_TIMEOUT_MS = 5_000
         internal const val MAX_TOKEN_EXCHANGE_ATTEMPTS = 4
@@ -346,7 +352,7 @@ class GoogleLoopbackOAuth(
                 val socket = try {
                     serverSocket.accept()
                 } catch (_: SocketTimeoutException) {
-                    throw OAuthException("Google サインインがタイムアウトしました。もう一度お試しください。")
+                    throw OAuthException(LOOPBACK_TIMEOUT_MESSAGE)
                 }
                 try {
                     socket.use { client ->

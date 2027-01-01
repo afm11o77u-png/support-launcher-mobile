@@ -1,7 +1,8 @@
 package com.supportlauncher.mobile.sync
 
+import android.content.Context
 import android.util.Log
-import com.supportlauncher.mobile.auth.GoogleLoopbackOAuth
+import com.supportlauncher.mobile.auth.GoogleDriveAuthManager
 import com.supportlauncher.mobile.data.SecurePrefs
 import com.supportlauncher.mobile.drive.GoogleDriveClient
 import com.supportlauncher.mobile.emulator.EmulatorActivity
@@ -246,6 +247,7 @@ class EmulatorSaveSyncManager(
         private const val TAG = "SaveSync"
 
         fun create(
+            context: Context,
             filesDir: File,
             prefs: SecurePrefs,
             persistRefreshedToken: Boolean,
@@ -256,10 +258,19 @@ class EmulatorSaveSyncManager(
                 .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
                 .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
                 .build()
-            val oauth = GoogleLoopbackOAuth(prefs, httpClient)
-            val drive = GoogleDriveClient(httpClient) {
-                oauth.getValidAccessToken(persistRefreshedToken = persistRefreshedToken)
-            }
+            val authManager = GoogleDriveAuthManager(context.applicationContext, prefs, httpClient)
+            val drive = GoogleDriveClient(
+                httpClient = httpClient,
+                tokenProvider = {
+                    authManager.getValidAccessToken(persistRefreshedToken = persistRefreshedToken)
+                },
+                onUnauthorized = { failedToken ->
+                    authManager.refreshAfterUnauthorized(
+                        failedToken = failedToken,
+                        persistRefreshedToken = persistRefreshedToken,
+                    )
+                },
+            )
             return EmulatorSaveSyncManager(filesDir = filesDir, prefs = prefs, drive = drive)
         }
     }

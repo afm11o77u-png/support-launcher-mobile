@@ -24,6 +24,7 @@ class DriveApiException(
 class GoogleDriveClient(
     private val httpClient: OkHttpClient,
     private val tokenProvider: suspend () -> String,
+    private val onUnauthorized: (suspend (failedToken: String) -> String?)? = null,
 ) {
     private var cachedRootName: String? = null
     private var cachedRootId: String? = null
@@ -157,26 +158,35 @@ class GoogleDriveClient(
     }
 
     private suspend fun downloadBytes(fileId: String): ByteArray {
-        val token = tokenProvider()
         val url = "$FILES_ENDPOINT/${URLEncoder.encode(fileId, "UTF-8")}?alt=media"
-        val request = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $token")
-            .get()
-            .build()
-        httpClient.newCall(request).execute().use { response ->
-            if (response.code == 401) {
-                val text = response.body?.string().orEmpty()
-                Log.e(SAVE_SYNC_LOG_TAG, "Drive API 401: GET ${request.url.encodedPath} body=$text")
-                throw DriveApiException("Google のサインインが切れました。設定画面から再サインインしてください。", 401, text)
+        var token = tokenProvider()
+        for (attempt in 0..1) {
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val textIfError by lazy { response.body?.string().orEmpty() }
+                if (response.code == 401) {
+                    if (attempt == 0 && onUnauthorized != null) {
+                        val refreshed = onUnauthorized.invoke(token)
+                        if (!refreshed.isNullOrBlank()) {
+                            token = refreshed
+                            return@use
+                        }
+                    }
+                    Log.e(SAVE_SYNC_LOG_TAG, "Drive API 401: GET ${request.url.encodedPath} body=$textIfError")
+                    throw DriveApiException("Google のサインインが切れました。設定画面から再サインインしてください。", 401, textIfError)
+                }
+                if (!response.isSuccessful) {
+                    Log.e(SAVE_SYNC_LOG_TAG, "Drive API ${response.code}: GET ${request.url.encodedPath} body=$textIfError")
+                    throw DriveApiException("Google Drive API ${response.code}: ${textIfError.take(240)}", response.code, textIfError)
+                }
+                return response.body?.bytes() ?: ByteArray(0)
             }
-            if (!response.isSuccessful) {
-                val text = response.body?.string().orEmpty()
-                Log.e(SAVE_SYNC_LOG_TAG, "Drive API ${response.code}: GET ${request.url.encodedPath} body=$text")
-                throw DriveApiException("Google Drive API ${response.code}: ${text.take(240)}", response.code, text)
-            }
-            return response.body?.bytes() ?: ByteArray(0)
         }
+        throw DriveApiException("Google のサインインが切れました。設定画面から再サインインしてください。", 401)
     }
 
     suspend fun downloadFileTo(
@@ -184,32 +194,42 @@ class GoogleDriveClient(
         destFile: File,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): Unit = withContext(Dispatchers.IO) {
-        val token = tokenProvider()
         val url = "$FILES_ENDPOINT/${URLEncoder.encode(fileId, "UTF-8")}?alt=media"
-        val req = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $token")
-            .get()
-            .build()
-        httpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw DriveApiException("Google Drive ダウンロードに失敗しました (${resp.code})", resp.code)
-            }
-            val body = resp.body ?: throw DriveApiException("レスポンスが空です", resp.code)
-            val total = body.contentLength()
-            destFile.parentFile?.mkdirs()
-            val buffer = ByteArray(64 * 1024)
-            var downloaded = 0L
-            body.byteStream().use { input ->
-                FileOutputStream(destFile).use { out ->
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        out.write(buffer, 0, read)
-                        downloaded += read
-                        onProgress(downloaded, total)
+        var token = tokenProvider()
+        for (attempt in 0..1) {
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (resp.code == 401 && attempt == 0 && onUnauthorized != null) {
+                    val refreshed = onUnauthorized.invoke(token)
+                    if (!refreshed.isNullOrBlank()) {
+                        token = refreshed
+                        return@use
                     }
                 }
+                if (!resp.isSuccessful) {
+                    throw DriveApiException("Google Drive ダウンロードに失敗しました (${resp.code})", resp.code)
+                }
+                val body = resp.body ?: throw DriveApiException("レスポンスが空です", resp.code)
+                val total = body.contentLength()
+                destFile.parentFile?.mkdirs()
+                val buffer = ByteArray(64 * 1024)
+                var downloaded = 0L
+                body.byteStream().use { input ->
+                    FileOutputStream(destFile).use { out ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            out.write(buffer, 0, read)
+                            downloaded += read
+                            onProgress(downloaded, total)
+                        }
+                    }
+                }
+                return@withContext
             }
         }
     }
@@ -287,20 +307,30 @@ class GoogleDriveClient(
     }
 
     private suspend fun executeAuthorized(builder: Request.Builder): String {
-        val token = tokenProvider()
-        val request = builder.header("Authorization", "Bearer $token").build()
-        httpClient.newCall(request).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            if (response.code == 401) {
-                Log.e(SAVE_SYNC_LOG_TAG, "Drive API 401: ${request.method} ${request.url.encodedPath} body=$text")
-                throw DriveApiException("Google のサインインが切れました。設定画面から再サインインしてください。", 401, text)
+        var token = tokenProvider()
+        for (attempt in 0..1) {
+            val request = builder.header("Authorization", "Bearer $token").build()
+            httpClient.newCall(request).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (response.code == 401) {
+                    if (attempt == 0 && onUnauthorized != null) {
+                        val refreshed = onUnauthorized.invoke(token)
+                        if (!refreshed.isNullOrBlank()) {
+                            token = refreshed
+                            return@use
+                        }
+                    }
+                    Log.e(SAVE_SYNC_LOG_TAG, "Drive API 401: ${request.method} ${request.url.encodedPath} body=$text")
+                    throw DriveApiException("Google のサインインが切れました。設定画面から再サインインしてください。", 401, text)
+                }
+                if (!response.isSuccessful) {
+                    Log.e(SAVE_SYNC_LOG_TAG, "Drive API ${response.code}: ${request.method} ${request.url.encodedPath} body=$text")
+                    throw DriveApiException("Google Drive API ${response.code}: ${text.take(240)}", response.code, text)
+                }
+                return text
             }
-            if (!response.isSuccessful) {
-                Log.e(SAVE_SYNC_LOG_TAG, "Drive API ${response.code}: ${request.method} ${request.url.encodedPath} body=$text")
-                throw DriveApiException("Google Drive API ${response.code}: ${text.take(240)}", response.code, text)
-            }
-            return text
         }
+        throw DriveApiException("Google のサインインが切れました。設定画面から再サインインしてください。", 401)
     }
 
     private fun firstFileId(json: String): String? {

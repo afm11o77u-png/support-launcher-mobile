@@ -50,6 +50,18 @@ class SecurePrefs(context: Context) {
         get() = prefs.getString(KEY_GRANTED_SCOPES, null)
         set(value) = prefs.edit().putString(KEY_GRANTED_SCOPES, value).apply()
 
+    var authMethod: String?
+        get() = prefs.getString(KEY_AUTH_METHOD, null)
+        set(value) = prefs.edit().putString(KEY_AUTH_METHOD, value).apply()
+
+    var lastAuthSuccessAtMs: Long
+        get() = prefs.getLong(KEY_LAST_AUTH_SUCCESS_AT_MS, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_AUTH_SUCCESS_AT_MS, value).apply()
+
+    var playServicesAccountEmail: String?
+        get() = prefs.getString(KEY_PLAY_SERVICES_ACCOUNT_EMAIL, null)
+        set(value) = prefs.edit().putString(KEY_PLAY_SERVICES_ACCOUNT_EMAIL, value).apply()
+
     var lastSaveSyncStatus: String?
         get() = prefs.getString(KEY_LAST_SAVE_SYNC_STATUS, null)
         set(value) = prefs.edit().putString(KEY_LAST_SAVE_SYNC_STATUS, value).apply()
@@ -125,7 +137,22 @@ class SecurePrefs(context: Context) {
 
     fun hasCredentials(): Boolean = clientId.isNotBlank() && clientSecret.isNotBlank()
 
-    fun isSignedIn(): Boolean = !refreshToken.isNullOrBlank() || !accessToken.isNullOrBlank()
+    fun isSignedIn(): Boolean =
+        authMethod == AUTH_METHOD_PLAY_SERVICES ||
+            !refreshToken.isNullOrBlank() ||
+            !accessToken.isNullOrBlank()
+
+    fun effectiveAuthMethod(): String? = when {
+        authMethod == AUTH_METHOD_PLAY_SERVICES -> AUTH_METHOD_PLAY_SERVICES
+        authMethod == AUTH_METHOD_LOOPBACK -> AUTH_METHOD_LOOPBACK
+        !refreshToken.isNullOrBlank() || !accessToken.isNullOrBlank() -> AUTH_METHOD_LOOPBACK
+        else -> null
+    }
+
+    fun recordAuthSuccess(method: String, nowMs: Long = System.currentTimeMillis()) {
+        authMethod = method
+        lastAuthSuccessAtMs = nowMs
+    }
 
     fun recordSaveSyncSuccess(detail: String? = null, nowMs: Long = System.currentTimeMillis()) {
         lastSaveSyncStatus = EmulatorSaveSyncLogic.formatSaveSyncSuccess(nowMs, detail)
@@ -141,11 +168,16 @@ class SecurePrefs(context: Context) {
             .remove(KEY_REFRESH_TOKEN)
             .remove(KEY_TOKEN_EXPIRES_AT)
             .remove(KEY_GRANTED_SCOPES)
+            .remove(KEY_AUTH_METHOD)
+            .remove(KEY_PLAY_SERVICES_ACCOUNT_EMAIL)
+            .remove(KEY_LAST_AUTH_SUCCESS_AT_MS)
             .apply()
     }
 
     companion object {
         const val DEFAULT_FOLDER = "SupportLauncherSync"
+        const val AUTH_METHOD_PLAY_SERVICES = "play_services"
+        const val AUTH_METHOD_LOOPBACK = "loopback"
         const val DEFAULT_NAS_HOST_PRIMARY = "192.168.1.3"
         const val DEFAULT_NAS_HOST_SECONDARY = "100.96.151.51"
         const val DEFAULT_NAS_SHARE_NAME = "Public"
@@ -158,6 +190,9 @@ class SecurePrefs(context: Context) {
         private const val KEY_REFRESH_TOKEN = "refresh_token"
         private const val KEY_TOKEN_EXPIRES_AT = "token_expires_at"
         private const val KEY_GRANTED_SCOPES = "granted_scopes"
+        private const val KEY_AUTH_METHOD = "auth_method"
+        private const val KEY_LAST_AUTH_SUCCESS_AT_MS = "last_auth_success_at_ms"
+        private const val KEY_PLAY_SERVICES_ACCOUNT_EMAIL = "play_services_account_email"
         private const val KEY_LAST_SAVE_SYNC_STATUS = "last_save_sync_status"
         private const val KEY_LAST_LOCAL_SAVED_AT = "last_local_saved_at"
         private const val KEY_LAST_APPLIED_REMOTE_AT = "last_applied_remote_at"

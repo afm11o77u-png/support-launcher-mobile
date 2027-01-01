@@ -38,6 +38,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -52,9 +53,13 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import android.util.Log
+import com.supportlauncher.mobile.auth.AuthorizationResolutionException
+import com.supportlauncher.mobile.auth.GoogleDriveAuthManager
 import com.supportlauncher.mobile.auth.GoogleLoopbackOAuth
+import com.supportlauncher.mobile.auth.OAuthException
 import com.supportlauncher.mobile.auth.OAuthQrConfigParser
 import com.supportlauncher.mobile.auth.OAuthQrParseResult
+import com.supportlauncher.mobile.auth.PlayServicesAuthOutcome
 import com.supportlauncher.mobile.data.SecurePrefs
 import com.supportlauncher.mobile.data.SyncCache
 import com.supportlauncher.mobile.databinding.ActivityMainBinding
@@ -108,6 +113,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var prefs: SecurePrefs
     private lateinit var cache: SyncCache
     private lateinit var oauth: GoogleLoopbackOAuth
+    private lateinit var authManager: GoogleDriveAuthManager
     private lateinit var drive: GoogleDriveClient
     private lateinit var updater: AppUpdater
     private lateinit var emulatorPrefs: EmulatorPrefs
@@ -117,6 +123,30 @@ class MainActivity : AppCompatActivity() {
     private var nasPsDownloadJob: Job? = null
     private var nasFieldsInitialized: Boolean = false
     private var lastLaunchedConsole: EmulatorConsole? = null
+
+    private val authorizationLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            runCatching {
+                authManager.completePlayServicesSignIn(result.data)
+            }.onSuccess {
+                drive.invalidateCache()
+                refreshSettingsUi()
+                Toast.makeText(this, "Google にサインインしました", Toast.LENGTH_SHORT).show()
+                syncAll(silent = false)
+            }.onFailure { err ->
+                binding.tvAuthStatus.text = err.message ?: "サインインに失敗しました"
+                binding.btnSignIn.text = "サインインをやり直す"
+                binding.tvAuthRetryHint.visibility = View.VISIBLE
+            }
+        } else {
+            binding.tvAuthStatus.text = "Google サインインがキャンセルされました。"
+            binding.btnSignIn.text = "サインインをやり直す"
+            binding.tvAuthRetryHint.visibility = View.VISIBLE
+        }
+        binding.btnSignIn.isEnabled = true
+    }
 
     private val emulatorLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -264,7 +294,12 @@ class MainActivity : AppCompatActivity() {
         prefs = SecurePrefs(this)
         cache = SyncCache(this)
         oauth = GoogleLoopbackOAuth(prefs, httpClient)
-        drive = GoogleDriveClient(httpClient) { oauth.getValidAccessToken() }
+        authManager = GoogleDriveAuthManager(this, prefs, httpClient)
+        drive = GoogleDriveClient(
+            httpClient = httpClient,
+            tokenProvider = { authManager.getValidAccessToken() },
+            onUnauthorized = { failedToken -> authManager.refreshAfterUnauthorized(failedToken) },
+        )
         updater = AppUpdater(httpClient)
         emulatorPrefs = EmulatorPrefs(this)
         romPackInstaller = RomPackInstaller(filesDir, httpClient, drive) { prefs.isSignedIn() }
@@ -780,31 +815,77 @@ class MainActivity : AppCompatActivity() {
             refreshSettingsUi()
         }
 
+        binding.btnToggleLoopbackAuth.setOnClickListener {
+            val expanding = binding.layoutLoopbackAuth.visibility != View.VISIBLE
+            binding.layoutLoopbackAuth.visibility = if (expanding) View.VISIBLE else View.GONE
+            binding.btnToggleLoopbackAuth.text = if (expanding) {
+                "ほかの方法でサインイン（ブラウザー方式） ▲"
+            } else {
+                "ほかの方法でサインイン（ブラウザー方式） ▼"
+            }
+        }
+
         binding.btnSignIn.setOnClickListener {
             saveSettingsFromUi()
             binding.btnSignIn.isEnabled = false
             binding.tvAuthStatus.text = "Google サインインを開いています…"
             lifecycleScope.launch {
                 try {
-                    oauth.signInWithCustomTabs(this@MainActivity)
-                    refreshSettingsUi()
-                    Toast.makeText(this@MainActivity, "Google にサインインしました", Toast.LENGTH_SHORT).show()
-                    syncAll(silent = false)
+                    when (val outcome = authManager.startPlayServicesSignIn()) {
+                        is PlayServicesAuthOutcome.Success -> {
+                            drive.invalidateCache()
+                            refreshSettingsUi()
+                            Toast.makeText(this@MainActivity, "Google にサインインしました", Toast.LENGTH_SHORT).show()
+                            binding.btnSignIn.isEnabled = true
+                            syncAll(silent = false)
+                        }
+                        is PlayServicesAuthOutcome.NeedsResolution -> {
+                            val req = IntentSenderRequest.Builder(outcome.pendingIntent.intentSender).build()
+                            authorizationLauncher.launch(req)
+                        }
+                        is PlayServicesAuthOutcome.Failed -> {
+                            throw OAuthException(
+                                outcome.error.message ?: "サインインに失敗しました",
+                                outcome.error,
+                            )
+                        }
+                    }
                 } catch (e: Exception) {
                     binding.tvAuthStatus.text = e.message ?: "サインインに失敗しました"
                     binding.btnSignIn.text = "サインインをやり直す"
                     binding.tvAuthRetryHint.visibility = View.VISIBLE
-                } finally {
                     binding.btnSignIn.isEnabled = true
                 }
             }
         }
 
+        binding.btnLoopbackSignIn.setOnClickListener {
+            saveSettingsFromUi()
+            binding.btnLoopbackSignIn.isEnabled = false
+            binding.tvAuthStatus.text = "ブラウザーで Google サインインを開いています…"
+            lifecycleScope.launch {
+                try {
+                    oauth.signInWithCustomTabs(this@MainActivity)
+                    drive.invalidateCache()
+                    refreshSettingsUi()
+                    Toast.makeText(this@MainActivity, "Google にサインインしました", Toast.LENGTH_SHORT).show()
+                    syncAll(silent = false)
+                } catch (e: Exception) {
+                    binding.tvAuthStatus.text = e.message ?: "サインインに失敗しました"
+                    binding.tvAuthRetryHint.visibility = View.VISIBLE
+                } finally {
+                    binding.btnLoopbackSignIn.isEnabled = true
+                }
+            }
+        }
+
         binding.btnSignOut.setOnClickListener {
-            prefs.clearTokens()
-            drive.invalidateCache()
-            refreshSettingsUi()
-            Toast.makeText(this, "サインアウトしました", Toast.LENGTH_SHORT).show()
+            lifecycleScope.launch {
+                authManager.signOut()
+                drive.invalidateCache()
+                refreshSettingsUi()
+                Toast.makeText(this@MainActivity, "サインアウトしました", Toast.LENGTH_SHORT).show()
+            }
         }
 
         binding.btnSyncNow.setOnClickListener {
@@ -1096,6 +1177,7 @@ class MainActivity : AppCompatActivity() {
                             prefs.refreshToken = config.refreshToken
                             prefs.accessToken = null
                             prefs.tokenExpiresAtMs = 0L
+                            prefs.recordAuthSuccess(SecurePrefs.AUTH_METHOD_LOOPBACK)
                             drive.invalidateCache()
                             refreshSettingsUi()
                             val msg = "QRコードからログイン情報を読み込みました。同期を開始します。"
@@ -1202,19 +1284,20 @@ class MainActivity : AppCompatActivity() {
         }
 
         val signedIn = prefs.isSignedIn()
+        val effectiveMethod = prefs.effectiveAuthMethod()
         binding.btnSignOut.visibility = if (signedIn) View.VISIBLE else View.GONE
         binding.btnSyncNow.isEnabled = signedIn && !syncing
         if (signedIn) {
             binding.btnSignIn.text = "Google サインイン"
             binding.tvAuthRetryHint.visibility = View.GONE
         } else {
-            binding.tvAuthRetryHint.visibility = if (prefs.hasCredentials()) View.VISIBLE else View.GONE
+            binding.tvAuthRetryHint.visibility = View.GONE
         }
-        binding.tvAuthStatus.text = when {
-            signedIn -> "サインイン済み（リフレッシュトークン保持中）"
-            prefs.hasCredentials() -> "未サインインです。「Google サインイン」を押してください。"
-            else -> "OAuth クライアント ID とシークレットを入力してください。"
-        }
+        binding.tvAuthStatus.text = GoogleDriveAuthManager.formatAuthStatusText(
+            effectiveMethod = effectiveMethod,
+            lastSuccessAtMs = prefs.lastAuthSuccessAtMs,
+            hasLoopbackCredentials = prefs.hasCredentials(),
+        )
         binding.tvSaveSyncStatus.text = when {
             !prefs.lastSaveSyncStatus.isNullOrBlank() -> prefs.lastSaveSyncStatus
             signedIn -> "セーブ同期: 未実行"
@@ -1452,6 +1535,20 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val errors = mutableListOf<String>()
             try {
+                if (!silent) {
+                    try {
+                        authManager.getValidAccessToken()
+                    } catch (e: AuthorizationResolutionException) {
+                        val req = IntentSenderRequest.Builder(e.pendingIntent.intentSender).build()
+                        authorizationLauncher.launch(req)
+                        setSyncStatus("Google の追加承認が必要です")
+                        return@launch
+                    } catch (e: Exception) {
+                        setSyncStatus(e.message ?: "サインインの確認に失敗しました")
+                        return@launch
+                    }
+                }
+
                 // 1. YouTube playback state
                 runCatching {
                     val local = PlaybackResumeEvaluator.parsePlaybackState(cache.readYoutubeState())

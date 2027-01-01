@@ -34,6 +34,7 @@ class SaveUploadWorker(
         }
 
         val manager = EmulatorSaveSyncManager.create(
+            context = applicationContext,
             filesDir = applicationContext.filesDir,
             prefs = prefs,
             persistRefreshedToken = true,

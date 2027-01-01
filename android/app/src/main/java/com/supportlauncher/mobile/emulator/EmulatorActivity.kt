@@ -161,6 +161,7 @@ class EmulatorActivity : AppCompatActivity() {
                         withContext(Dispatchers.IO) {
                             runCatching {
                                 EmulatorSaveSyncManager.create(
+                                    context = this@EmulatorActivity,
                                     filesDir = filesDir,
                                     prefs = securePrefs,
                                     persistRefreshedToken = false,

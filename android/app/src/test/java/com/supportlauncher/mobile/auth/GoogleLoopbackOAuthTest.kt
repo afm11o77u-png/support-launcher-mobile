@@ -140,6 +140,25 @@ class GoogleLoopbackOAuthTest {
     }
 
     @Test
+    fun waitForAuthCode_throwsHelpfulMessageOn20SecondTimeout() {
+        assertEquals(20_000, GoogleLoopbackOAuth.LOOPBACK_WAIT_TIMEOUT_MS)
+        ServerSocket(0, 16, InetAddress.getByName("127.0.0.1")).use { serverSocket ->
+            serverSocket.soTimeout = 50
+            try {
+                GoogleLoopbackOAuth.waitForAuthCode(
+                    serverSocket = serverSocket,
+                    expectedState = "state-123",
+                    clientReadTimeoutMs = 50,
+                )
+                fail("Expected OAuthException")
+            } catch (e: OAuthException) {
+                assertEquals(GoogleLoopbackOAuth.LOOPBACK_TIMEOUT_MESSAGE, e.message)
+                assertTrue(e.message?.contains("常に安全な接続を使用する") == true)
+            }
+        }
+    }
+
+    @Test
     fun exchangeWithRetry_retriesIOExceptionAndSucceeds() = runBlocking {
         var attempts = 0
         val delays = mutableListOf<Long>()
