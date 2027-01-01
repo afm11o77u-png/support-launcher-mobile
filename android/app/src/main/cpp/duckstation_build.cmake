@@ -39,6 +39,7 @@ set(DS_UTIL_SRC
     "${DS_DIR}/src/util/gpu_shader_cache.cpp"
     "${DS_DIR}/src/util/gpu_texture.cpp"
     "${DS_DIR}/src/util/host.cpp"
+    "${DS_DIR}/src/util/image.cpp"
     "${DS_DIR}/src/util/ini_settings_interface.cpp"
     "${DS_DIR}/src/util/input_manager.cpp"
     "${DS_DIR}/src/util/input_source.cpp"
@@ -70,10 +71,26 @@ set_source_files_properties("${DS_DIR}/src/core/settings.cpp" PROPERTIES
     COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/duckstation/settings_android_fix.h"
 )
 
-file(GLOB DS_RYML_SRC CONFIGURE_DEPENDS "${DS_DIR}/dep/rapidyaml/src/*.cpp" "${DS_DIR}/dep/rapidyaml/src/c4/yml/*.cpp")
+set_source_files_properties("${DS_DIR}/src/common/file_system.cpp" PROPERTIES
+    SKIP_PRECOMPILE_HEADERS ON
+    COMPILE_OPTIONS "-U__ANDROID__;-include;${DS_DIR}/src/common/types.h"
+)
+
+file(GLOB DS_RYML_SRC CONFIGURE_DEPENDS
+    "${DS_DIR}/dep/rapidyaml/src/*.cpp"
+    "${DS_DIR}/dep/rapidyaml/src/c4/*.cpp"
+    "${DS_DIR}/dep/rapidyaml/src/c4/yml/*.cpp"
+)
 file(GLOB DS_VIXL_SRC CONFIGURE_DEPENDS "${DS_DIR}/dep/vixl/src/*.cc" "${DS_DIR}/dep/vixl/src/aarch64/*.cc")
 file(GLOB DS_CHDR_SRC CONFIGURE_DEPENDS "${DS_DIR}/dep/libchdr/src/*.c")
 file(GLOB DS_KISSFFT_SRC CONFIGURE_DEPENDS "${DS_DIR}/dep/kissfft/src/*.cpp")
+set(DS_IMGUI_SRC
+    "${DS_DIR}/dep/imgui/src/imgui.cpp"
+    "${DS_DIR}/dep/imgui/src/imgui_draw.cpp"
+    "${DS_DIR}/dep/imgui/src/imgui_tables.cpp"
+    "${DS_DIR}/dep/imgui/src/imgui_widgets.cpp"
+    "${DS_DIR}/dep/imgui/src/imgui_stdlib.cpp"
+)
 file(GLOB DS_ZSTD_SRC CONFIGURE_DEPENDS
     "${ZSTD_DIR}/lib/common/*.c"
     "${ZSTD_DIR}/lib/decompress/*.c"
@@ -103,6 +120,7 @@ set(DS_DEP_SRC
     ${DS_CHDR_SRC}
     ${DS_RYML_SRC}
     ${DS_KISSFFT_SRC}
+    ${DS_IMGUI_SRC}
     ${DS_VIXL_SRC}
     ${DS_ZSTD_SRC}
 )

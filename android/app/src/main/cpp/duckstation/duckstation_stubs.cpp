@@ -4,6 +4,7 @@
 #include "common/log.h"
 #include "fmt/format.h"
 #include <android/log.h>
+#include <unistd.h>
 #include "core/achievements.h"
 #include "core/fullscreen_ui.h"
 #include "core/gpu.h"
@@ -92,6 +93,7 @@ void AddTextContents(std::string_view, std::string_view) {}
 void RequestFontReload() {}
 void SetFontPathAndRange(std::string, std::vector<u32>) {}
 float GetFontSize() { return 16.0f; }
+float GetGlobalScale() { return 1.0f; }
 } // namespace ImGuiManager
 
 namespace ImGuiFullscreen {
@@ -166,13 +168,10 @@ std::unique_ptr<MediaCapture> MediaCapture::Create(MediaCaptureBackend, Error* e
   return nullptr;
 }
 
-bool RGBA8Image::LoadFromFile(const char*) { return false; }
-bool RGBA8Image::LoadFromBuffer(std::string_view, const void*, size_t) { return false; }
-bool RGBA8Image::SaveToFile(const char*, u8) const { return false; }
-
 namespace PlatformMisc {
 void SuspendScreensaver(bool) {}
 bool PlaySoundAsync(const char*) { return false; }
+size_t GetRuntimePageSize() { return static_cast<size_t>(sysconf(_SC_PAGESIZE)); }
 } // namespace PlatformMisc
 
 std::unique_ptr<HTTPDownloader> HTTPDownloader::Create(std::string) { return nullptr; }
