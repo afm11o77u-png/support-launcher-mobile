@@ -27,6 +27,7 @@ object PsNasCatalog {
     private const val SPACE_HEADROOM_BYTES = 100L * 1024L * 1024L
 
     private val DISC_TAG_REGEX = Regex("""\s*[\(\[]\s*(?:disc|disk)\s*(\d+)\s*[\)\]]""", RegexOption.IGNORE_CASE)
+    private val SERIAL_TAG_REGEX = Regex("""\s*[\(\[]\s*[A-Z]{4}[-_ ]?\d{4,6}\s*[\)\]]""", RegexOption.IGNORE_CASE)
     private val MULTI_SPACE_REGEX = Regex("""\s{2,}""")
     private val CUE_FILE_REGEX = Regex("""^\s*FILE\s+"([^"]+)"\s+""", RegexOption.IGNORE_CASE)
 
@@ -36,8 +37,9 @@ object PsNasCatalog {
     }
 
     fun stripDiscTag(stem: String): String {
-        val stripped = DISC_TAG_REGEX.replace(stem, " ")
-        return MULTI_SPACE_REGEX.replace(stripped, " ").trim()
+        val noDisc = DISC_TAG_REGEX.replace(stem, " ")
+        val noSerial = SERIAL_TAG_REGEX.replace(noDisc, " ")
+        return MULTI_SPACE_REGEX.replace(noSerial, " ").trim()
     }
 
     fun groupNasPsFiles(files: List<NasRomFile>): List<NasPsGame> {
