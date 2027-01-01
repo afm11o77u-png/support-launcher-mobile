@@ -498,6 +498,25 @@ object PsCrashLogger {
         return if (idx >= 0) lastLine.substring(idx).trim() else lastLine.trim()
     }
 
+    fun extractDiscImageLayout(logText: String): String {
+        val lines = logText.lineSequence()
+            .mapNotNull { line ->
+                val infoIdx = line.indexOf("[CDImageInfo]")
+                if (infoIdx >= 0) {
+                    return@mapNotNull line.substring(infoIdx + "[CDImageInfo]".length).trim()
+                }
+                val warnIdx = line.indexOf("[CDImageWarn]")
+                if (warnIdx >= 0) {
+                    return@mapNotNull "[警告] " + line.substring(warnIdx + "[CDImageWarn]".length).trim()
+                }
+                null
+            }
+            .distinct()
+            .take(40)
+            .toList()
+        return lines.joinToString("\n")
+    }
+
     fun listLaunchSessions(filesDir: File): List<LaunchSession> {
         val dir = File(filesDir, LOG_DIR_NAME)
         if (!dir.isDirectory) return emptyList()
@@ -606,6 +625,7 @@ object PsCrashLogger {
         val logText = readTextSafely(session.logFile).trimEnd()
         val exitText = readTextSafely(session.exitFile).trimEnd()
         val lastBootStage = extractLastBootStage(logText)
+        val discLayout = extractDiscImageLayout(logText)
 
         return buildString {
             appendLine("=== 最新の起動記録 ===")
@@ -620,6 +640,12 @@ object PsCrashLogger {
                 appendLine("起動ID: ${session.id}")
             }
             appendLine("最後のBootStage: $lastBootStage")
+
+            if (discLayout.isNotBlank()) {
+                appendLine()
+                appendLine("--- CD イメージの構成 ---")
+                appendLine(discLayout)
+            }
 
             if (exitText.isNotBlank()) {
                 appendLine()

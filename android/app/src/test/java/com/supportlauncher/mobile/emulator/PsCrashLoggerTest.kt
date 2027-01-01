@@ -108,11 +108,20 @@ class PsCrashLoggerTest {
             nowMs = 1_800_000_002_000L,
         )
         val lines = (1..250).joinToString("\n") { "log-line-$it" }
-        newSession.logFile.writeText("[BootStage] FirstFrame\n$lines\n", Charsets.UTF_8)
+        newSession.logFile.writeText(
+            "[BootStage] FirstFrame\n" +
+                "[I] [CDImageCHD] [CDImageInfo] File='bio2_claire.chd' Tracks=2 TotalLBA=282478\n" +
+                "[W] [CDImageCHD] [CDImageWarn] Track 1 declares SUBTYPE:RW_RAW in CHD metadata, but subchannel data is non-interleaved (RW); treating as RW\n" +
+                "$lines\n",
+            Charsets.UTF_8,
+        )
         newSession.exitFile.writeText("終了理由: ネイティブクラッシュ (REASON_CRASH_NATIVE)\nsignal 11 (SIGSEGV)", Charsets.UTF_8)
 
         val copied = PsCrashLogger.readLatestForCopy(filesDir)
         assertTrue(copied.contains("LatestGame.chd"))
+        assertTrue(copied.contains("--- CD イメージの構成 ---"))
+        assertTrue(copied.contains("File='bio2_claire.chd' Tracks=2 TotalLBA=282478"))
+        assertTrue(copied.contains("[警告] Track 1 declares SUBTYPE:RW_RAW"))
         assertTrue(copied.contains("REASON_CRASH_NATIVE"))
         assertTrue(copied.contains("log-line-250"))
         assertTrue(copied.contains("log-line-51"))

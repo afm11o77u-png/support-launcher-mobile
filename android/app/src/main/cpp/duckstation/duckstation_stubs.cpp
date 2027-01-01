@@ -55,6 +55,7 @@ namespace AndroidDuckLog {
 static std::mutex s_logFileMutex;
 static std::string s_logFilePath;
 static std::string s_bootLogFilePath;
+static std::string s_discTrackWarning;
 static char s_crashLogPathBuf[512] = {};
 static std::string s_lastTag;
 static std::string s_lastMessage;
@@ -197,6 +198,7 @@ void SetLogFilePath(const std::string& path)
   std::lock_guard<std::mutex> lock(s_logFileMutex);
   s_logFilePath = path;
   s_bootLogFilePath.clear();
+  s_discTrackWarning.clear();
   s_lastTag.clear();
   s_lastMessage.clear();
   s_repeatCount = 0;
@@ -266,6 +268,10 @@ void WriteLine(int prio, const char* channelName, std::string_view message)
   const char* tag = (channelName && channelName[0] != '\0') ? channelName : "DuckStation";
 
   std::lock_guard<std::mutex> lock(s_logFileMutex);
+  if (message.find("[CDImageWarn]") != std::string_view::npos && s_discTrackWarning.empty())
+  {
+    s_discTrackWarning.assign(message.data(), message.size());
+  }
   if (s_lastTag == tag && s_lastMessage == message)
   {
     ++s_repeatCount;
@@ -289,6 +295,12 @@ void WriteLine(int prio, const char* channelName, std::string_view message)
 
   __android_log_print(prio, tag, "%.*s", static_cast<int>(message.size()), message.data());
   AppendFormattedLineLocked(prio, tag, message);
+}
+
+std::string GetDiscTrackWarning()
+{
+  std::lock_guard<std::mutex> lock(s_logFileMutex);
+  return s_discTrackWarning;
 }
 } // namespace AndroidDuckLog
 

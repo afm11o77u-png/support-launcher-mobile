@@ -451,6 +451,14 @@ class EmulatorActivity : AppCompatActivity() {
                         DuckStationNative.nativeGetLastError().ifBlank { "PS ゲームの起動に失敗しました" }
                     }
                     surfaceView.markRomLoaded()
+                    val discTrackWarning = DuckStationNative.nativeGetDiscTrackWarning()
+                    if (discTrackWarning.isNotBlank()) {
+                        Toast.makeText(
+                            this,
+                            "ディスクのトラック情報が正しくない可能性があります（実データに合わせて自動補正して起動しました）",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
                     val fallback = PsRendererLogic.evaluateBootFallback(
                         psRendererMode,
                         DuckStationNative.nativeGetRendererFallbackReason(),
@@ -512,8 +520,8 @@ class EmulatorActivity : AppCompatActivity() {
         return when {
             "bios" in lower ->
                 "BIOS の読み込みに失敗しました。設定の「PS BIOS を取り込む」から正しい PS1 BIOS を入れ直してください。\n\n詳細: $raw"
-            "cd image" in lower || "disc" in lower || "rom file not found" in lower || "failed to open" in lower ->
-                "ゲームのディスクファイルを開けませんでした（ファイルが壊れているか、m3u の参照先が不足している可能性があります）。\n\n詳細: $raw"
+            "cd image" in lower || "disc" in lower || "rom file not found" in lower || "failed to open" in lower || "track" in lower ->
+                "ゲームのディスクファイルを開けませんでした（ディスクのトラック情報が正しくない可能性や、ファイル破損・m3u の参照先不足の可能性があります）。\n\n詳細: $raw"
             "gpu" in lower || "描画" in raw ->
                 "描画の準備に失敗しました。\n\n詳細: $raw"
             "audio" in lower || "aaudio" in lower || "音" in raw ->

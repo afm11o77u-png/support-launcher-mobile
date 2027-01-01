@@ -66,4 +66,5 @@ object DuckStationNative {
     external fun nativeGetCurrentDiscIndex(): Int
     external fun nativeGetDiscTitle(index: Int): String?
     external fun nativeSwitchDisc(index: Int): Boolean
+    external fun nativeGetDiscTrackWarning(): String
 }

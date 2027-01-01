@@ -124,6 +124,113 @@ with open(path, "w", encoding="utf-8", newline="\n") as f:
     f.write(src)
 PYEOF
 
+# Fix RW_RAW vs non-interleaved RW subchannel mismatch in src/util/cd_image_chd.cpp and log track/index layout
+git -C "$DEST_DIR" checkout -- src/util/cd_image_chd.cpp
+python3 - "$DEST_DIR/src/util/cd_image_chd.cpp" <<'PYEOF'
+import sys
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as f:
+    src = f.read().replace("\r\n", "\n")
+
+old = """  m_lba_count = disc_lba;
+  AddLeadOutIndex();
+
+  m_sbi.LoadFromImagePath(filename);
+
+  return Seek(1, Position{0, 0, 0});"""
+
+new = """  m_lba_count = disc_lba;
+  AddLeadOutIndex();
+
+  // Detect CHDs whose CHT2 metadata declares SUBTYPE:RW_RAW but actually store non-interleaved (RW) subchannels.
+  for (Track& track : m_tracks)
+  {
+    if (track.submode != SubchannelMode::RawInterleaved)
+      continue;
+
+    auto idx_it = std::find_if(m_indices.begin(), m_indices.end(), [&track](const Index& idx) {
+      return idx.track_number == track.track_number && !idx.is_pregap && idx.length > 0;
+    });
+    if (idx_it == m_indices.end())
+      continue;
+
+    const LBA probe_lba = (idx_it->length > 1) ? 1 : 0;
+    u32 hunk_offset = 0;
+    if (!UpdateHunkBuffer(*idx_it, probe_lba, hunk_offset))
+      continue;
+
+    const u8* raw_sub = &m_hunk_buffer[hunk_offset + RAW_SECTOR_SIZE];
+    u8 deint_sub[ALL_SUBCODE_SIZE];
+    DeinterleaveSubcode(raw_sub, deint_sub);
+
+    SubChannelQ subq_deint{};
+    SubChannelQ subq_raw{};
+    std::memcpy(subq_deint.data.data(), deint_sub + (1 * SUBCHANNEL_BYTES_PER_FRAME), SUBCHANNEL_BYTES_PER_FRAME);
+    std::memcpy(subq_raw.data.data(), raw_sub + (1 * SUBCHANNEL_BYTES_PER_FRAME), SUBCHANNEL_BYTES_PER_FRAME);
+
+    const bool expected_data = (track.mode != TrackMode::Audio);
+    if (!subq_deint.IsCRCValid() && subq_raw.IsCRCValid() && subq_raw.IsData() == expected_data)
+    {
+      track.submode = SubchannelMode::Raw;
+      for (Index& idx : m_indices)
+      {
+        if (idx.track_number == track.track_number)
+          idx.submode = SubchannelMode::Raw;
+      }
+      WARNING_LOG("[CDImageWarn] Track {} declares SUBTYPE:RW_RAW in CHD metadata, but subchannel data is non-interleaved (RW); treating as RW",
+                  track.track_number);
+    }
+  }
+
+  auto track_mode_str = [](TrackMode m) -> const char* {
+    switch (m)
+    {
+      case TrackMode::Audio: return "AUDIO";
+      case TrackMode::Mode1: return "MODE1";
+      case TrackMode::Mode1Raw: return "MODE1_RAW";
+      case TrackMode::Mode2: return "MODE2";
+      case TrackMode::Mode2Form1: return "MODE2_FORM1";
+      case TrackMode::Mode2Form2: return "MODE2_FORM2";
+      case TrackMode::Mode2FormMix: return "MODE2_FORM_MIX";
+      case TrackMode::Mode2Raw: return "MODE2_RAW";
+      default: return "UNKNOWN";
+    }
+  };
+  auto submode_str = [](SubchannelMode s) -> const char* {
+    switch (s)
+    {
+      case SubchannelMode::None: return "NONE";
+      case SubchannelMode::RawInterleaved: return "RW_RAW";
+      case SubchannelMode::Raw: return "RW";
+      default: return "UNKNOWN";
+    }
+  };
+
+  INFO_LOG("[CDImageInfo] File='{}' Tracks={} TotalLBA={}", Path::GetFileName(filename), m_tracks.size(), m_lba_count);
+  for (const Track& track : m_tracks)
+  {
+    INFO_LOG("[CDImageInfo] Track {}: mode={} submode={} start_lba={} length={} control=0x{:02X}",
+             track.track_number, track_mode_str(track.mode), submode_str(track.submode),
+             track.start_lba, track.length, track.control.bits);
+  }
+  for (const Index& idx : m_indices)
+  {
+    INFO_LOG("[CDImageInfo]   Index {}.{}: disc_lba={} file_offset={} length={} pregap={} submode={}",
+             idx.track_number, idx.index_number, idx.start_lba_on_disc, idx.file_offset,
+             idx.length, idx.is_pregap ? 1 : 0, submode_str(idx.submode));
+  }
+
+  m_sbi.LoadFromImagePath(filename);
+
+  return Seek(1, Position{0, 0, 0});"""
+
+assert old in src, "Pattern not found in cd_image_chd.cpp"
+src = src.replace(old, new, 1)
+
+with open(path, "w", encoding="utf-8", newline="\n") as f:
+    f.write(src)
+PYEOF
+
 RES_DEST="android/app/src/main/assets/duckstation/resources"
 mkdir -p "$RES_DEST"
 cp -f "$DEST_DIR/data/resources/gamedb.yaml" "$RES_DEST/gamedb.yaml"

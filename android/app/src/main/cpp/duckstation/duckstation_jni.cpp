@@ -48,6 +48,7 @@ void GetPendingWindowSize(u32& width, u32& height);
 
 namespace AndroidDuckLog {
 void SetLogFilePath(const std::string& path);
+std::string GetDiscTrackWarning();
 } // namespace AndroidDuckLog
 
 namespace {
@@ -1072,6 +1073,14 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeSwitchDisc(
       ok = System::SwitchMediaSubImage(static_cast<u32>(index));
   });
   return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeGetDiscTrackWarning(
+    JNIEnv* env,
+    jobject /* thiz */)
+{
+  return env->NewStringUTF(AndroidDuckLog::GetDiscTrackWarning().c_str());
 }
 
 } // extern "C"
