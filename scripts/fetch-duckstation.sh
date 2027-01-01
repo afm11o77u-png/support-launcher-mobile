@@ -59,16 +59,16 @@ if "ANDROID_SYSTEM_CPP_PATCHED" not in src:
         "#ifndef __ANDROID__\n  if (s_media_capture)\n    StopMediaCapture();\n#endif",
     )
     src = src.replace(
-        "  if (s_media_capture)\n  {\n    if (s_media_capture->GetVideoFPS()",
-        "#ifndef __ANDROID__\n  if (s_media_capture)\n  {\n    if (s_media_capture->GetVideoFPS()",
+        "  if (s_media_capture && s_media_capture->IsCapturingVideo()) [[unlikely]]",
+        "#ifndef __ANDROID__\n  if (s_media_capture && s_media_capture->IsCapturingVideo()) [[unlikely]]",
     )
     src = src.replace(
         "      if (!g_gpu->SendDisplayToMediaCapture(s_media_capture.get())) [[unlikely]]\n        StopMediaCapture();\n    }\n  }",
         "      if (!g_gpu->SendDisplayToMediaCapture(s_media_capture.get())) [[unlikely]]\n        StopMediaCapture();\n    }\n  }\n#endif",
     )
     src = src.replace(
-        "static const char* GetCaptureTypeForMessage(",
-        "#ifndef __ANDROID__\nstatic const char* GetCaptureTypeForMessage(",
+        "static std::string_view GetCaptureTypeForMessage(",
+        "#ifndef __ANDROID__\nstatic std::string_view GetCaptureTypeForMessage(",
     )
     src = src.replace(
         "  Host::OnMediaCaptureStopped();\n}\n\nstd::string System::GetGameSaveStateFileName",
