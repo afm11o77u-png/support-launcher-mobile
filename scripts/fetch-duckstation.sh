@@ -32,6 +32,9 @@ echo "Fetched DuckStation ($ACTUAL_COMMIT) into $DEST_DIR"
 sed -i '/\/\/ PERF$/d; /\/\/ PROFILE$/d' "$DEST_DIR/src/common/log.cpp"
 # Fix stale __ANDROID__ reference to removed audio_expansion_mode in src/core/settings.cpp
 sed -i '/audio_expansion_mode = AudioExpansionMode::Disabled;/d' "$DEST_DIR/src/core/settings.cpp"
+# Enable POSIX FileSystem and Path implementations on Android in src/common/file_system.cpp
+git -C "$DEST_DIR" checkout -- src/common/file_system.cpp
+sed -i 's/^#ifndef __ANDROID__$/#if 1/; s/^#elif !defined(__ANDROID__)$/#else/' "$DEST_DIR/src/common/file_system.cpp"
 
 # Fix upstream __ANDROID__ compile issues in src/core/system.cpp (zlib uncompress2, Error::SetStringView, MediaCapture)
 git -C "$DEST_DIR" checkout -- src/core/system.cpp

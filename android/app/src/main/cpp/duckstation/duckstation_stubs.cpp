@@ -1,5 +1,6 @@
 #include "common/crash_handler.h"
 #include "common/error.h"
+#include "core/host.h"
 #include "fmt/format.h"
 #include "common/log.h"
 #include "fmt/format.h"
@@ -175,3 +176,20 @@ size_t GetRuntimePageSize() { return static_cast<size_t>(sysconf(_SC_PAGESIZE));
 } // namespace PlatformMisc
 
 std::unique_ptr<HTTPDownloader> HTTPDownloader::Create(std::string) { return nullptr; }
+
+void Host::DisplayLoadingScreen(const char*, int, int, int) {}
+
+RGBA8Image::RGBA8Image() = default;
+RGBA8Image::RGBA8Image(u32 width, u32 height) : Image(width, height) {}
+RGBA8Image::RGBA8Image(u32 width, u32 height, const u32* pixels) : Image(width, height, pixels) {}
+RGBA8Image::RGBA8Image(u32 width, u32 height, std::vector<u32> pixels) : Image(width, height, std::move(pixels)) {}
+RGBA8Image::RGBA8Image(const RGBA8Image& copy) = default;
+RGBA8Image::RGBA8Image(RGBA8Image&& move) = default;
+RGBA8Image& RGBA8Image::operator=(const RGBA8Image& copy) = default;
+RGBA8Image& RGBA8Image::operator=(RGBA8Image&& move) = default;
+bool RGBA8Image::LoadFromFile(const char*) { return false; }
+bool RGBA8Image::LoadFromFile(std::string_view, std::FILE*) { return false; }
+bool RGBA8Image::LoadFromBuffer(std::string_view, const void*, size_t) { return false; }
+bool RGBA8Image::SaveToFile(const char*, u8) const { return false; }
+bool RGBA8Image::SaveToFile(std::string_view, std::FILE*, u8) const { return false; }
+std::optional<std::vector<u8>> RGBA8Image::SaveToBuffer(std::string_view, u8) const { return std::nullopt; }
