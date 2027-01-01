@@ -70,6 +70,50 @@ class SecurePrefs(context: Context) {
         get() = prefs.getBoolean(KEY_PIP_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_PIP_ENABLED, value).apply()
 
+    var nasHostPrimary: String
+        get() = prefs.getString(KEY_NAS_HOST_PRIMARY, DEFAULT_NAS_HOST_PRIMARY)
+            .orEmpty().ifBlank { DEFAULT_NAS_HOST_PRIMARY }
+        set(value) = prefs.edit()
+            .putString(KEY_NAS_HOST_PRIMARY, value.trim().ifBlank { DEFAULT_NAS_HOST_PRIMARY })
+            .apply()
+
+    var nasHostSecondary: String
+        get() = prefs.getString(KEY_NAS_HOST_SECONDARY, DEFAULT_NAS_HOST_SECONDARY)
+            .orEmpty().ifBlank { DEFAULT_NAS_HOST_SECONDARY }
+        set(value) = prefs.edit()
+            .putString(KEY_NAS_HOST_SECONDARY, value.trim().ifBlank { DEFAULT_NAS_HOST_SECONDARY })
+            .apply()
+
+    var nasShareName: String
+        get() = prefs.getString(KEY_NAS_SHARE_NAME, DEFAULT_NAS_SHARE_NAME)
+            .orEmpty().ifBlank { DEFAULT_NAS_SHARE_NAME }
+        set(value) = prefs.edit()
+            .putString(KEY_NAS_SHARE_NAME, value.trim().ifBlank { DEFAULT_NAS_SHARE_NAME })
+            .apply()
+
+    var nasFolderPath: String
+        get() = prefs.getString(KEY_NAS_FOLDER_PATH, DEFAULT_NAS_FOLDER_PATH)
+            .orEmpty().ifBlank { DEFAULT_NAS_FOLDER_PATH }
+        set(value) = prefs.edit()
+            .putString(KEY_NAS_FOLDER_PATH, value.trim().ifBlank { DEFAULT_NAS_FOLDER_PATH })
+            .apply()
+
+    var nasUsername: String
+        get() = prefs.getString(KEY_NAS_USERNAME, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_NAS_USERNAME, value.trim()).apply()
+
+    var nasPassword: String
+        get() = prefs.getString(KEY_NAS_PASSWORD, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_NAS_PASSWORD, value).apply()
+
+    var nasLastConnectedHost: String
+        get() = prefs.getString(KEY_NAS_LAST_CONNECTED_HOST, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_NAS_LAST_CONNECTED_HOST, value.trim()).apply()
+
+    var nasConnectionStatus: String
+        get() = prefs.getString(KEY_NAS_CONNECTION_STATUS, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_NAS_CONNECTION_STATUS, value).apply()
+
     fun hasCredentials(): Boolean = clientId.isNotBlank() && clientSecret.isNotBlank()
 
     fun isSignedIn(): Boolean = !refreshToken.isNullOrBlank() || !accessToken.isNullOrBlank()
@@ -93,6 +137,10 @@ class SecurePrefs(context: Context) {
 
     companion object {
         const val DEFAULT_FOLDER = "SupportLauncherSync"
+        const val DEFAULT_NAS_HOST_PRIMARY = "192.168.1.3"
+        const val DEFAULT_NAS_HOST_SECONDARY = "100.96.151.51"
+        const val DEFAULT_NAS_SHARE_NAME = "Public"
+        const val DEFAULT_NAS_FOLDER_PATH = "ROM(PS)"
         private const val KEY_CLIENT_ID = "client_id"
         private const val KEY_CLIENT_SECRET = "client_secret"
         private const val KEY_FOLDER_NAME = "folder_name"
@@ -105,5 +153,13 @@ class SecurePrefs(context: Context) {
         private const val KEY_LAST_APPLIED_REMOTE_AT = "last_applied_remote_at"
         private const val KEY_BACKGROUND_PLAYBACK_ENABLED = "background_playback_enabled"
         private const val KEY_PIP_ENABLED = "pip_enabled"
+        private const val KEY_NAS_HOST_PRIMARY = "nas_host_primary"
+        private const val KEY_NAS_HOST_SECONDARY = "nas_host_secondary"
+        private const val KEY_NAS_SHARE_NAME = "nas_share_name"
+        private const val KEY_NAS_FOLDER_PATH = "nas_folder_path"
+        private const val KEY_NAS_USERNAME = "nas_username"
+        private const val KEY_NAS_PASSWORD = "nas_password"
+        private const val KEY_NAS_LAST_CONNECTED_HOST = "nas_last_connected_host"
+        private const val KEY_NAS_CONNECTION_STATUS = "nas_connection_status"
     }
 }

@@ -21,6 +21,8 @@ export interface GamesHandle {
   onToggleFavorite(listener: (rom: RomEntry) => void): void;
   onImportFiles(listener: (files: File[]) => void): void;
   onImportPsRoms(listener: () => void): void;
+  onDownloadNasGame(listener: (rom: RomEntry) => void): void;
+  onDeletePsGame(listener: (rom: RomEntry) => void): void;
   onPrepareOffline(listener: () => void): void;
 }
 
@@ -42,6 +44,8 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
   let favoriteListener: (rom: RomEntry) => void = () => undefined;
   let importFilesListener: (files: File[]) => void = () => undefined;
   let importPsRomsListener: () => void = () => undefined;
+  let downloadNasListener: (rom: RomEntry) => void = () => undefined;
+  let deletePsGameListener: (rom: RomEntry) => void = () => undefined;
   let prepareOfflineListener: () => void = () => undefined;
 
   let offlineStatus: OfflineCacheUiState = {
@@ -266,7 +270,7 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
       const importPsBtn = h("button", {
         class: "primary",
         type: "button",
-        text: "PS ROM を追加 (cue/bin, chd, iso, m3u)",
+        text: "PS ROM を追加 (rar, zip, 7z, cue/bin, chd, iso, m3u)",
       }) as HTMLButtonElement;
       importPsBtn.disabled = busy;
       importPsBtn.addEventListener("click", () => importPsRomsListener());
@@ -503,10 +507,78 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
       meta.append(h("div", { class: "game-title", text: rom.title }));
       const badges = h("div", { class: "game-badges" });
       badges.append(h("span", { class: "console-tag", text: rom.console.toUpperCase() }));
+      if (rom.console === "ps") {
+        if (rom.onDevice !== false) {
+          badges.append(h("span", { class: "device-tag", text: "端末にあり" }));
+        } else {
+          const sizeMb = rom.sizeBytes && rom.sizeBytes > 0 ? `・${Math.max(1, Math.round(rom.sizeBytes / (1024 * 1024)))}MB` : "";
+          badges.append(h("span", { class: "nas-tag", text: `NAS${sizeMb}` }));
+        }
+      }
       if (rom.hasSave) badges.append(h("span", { class: "save-tag", text: "セーブあり" }));
       meta.append(badges);
       playArea.append(meta);
-      playArea.addEventListener("click", () => launchListener(rom));
+
+      let longPressFired = false;
+      let holdTimer: ReturnType<typeof setTimeout> | null = null;
+      let startX = 0;
+      let startY = 0;
+
+      const confirmDeletePsGame = (): void => {
+        if (rom.console !== "ps" || rom.onDevice === false) return;
+        if (window.confirm(`「${rom.title}」を端末から削除しますか？\n（NAS の元ファイルとメモリーカードは消えません）`)) {
+          deletePsGameListener(rom);
+        }
+      };
+
+      if (rom.console === "ps" && rom.onDevice !== false) {
+        playArea.addEventListener("pointerdown", (ev) => {
+          if (ev.pointerType === "mouse" && ev.button !== 0) return;
+          longPressFired = false;
+          startX = ev.clientX;
+          startY = ev.clientY;
+          if (holdTimer) clearTimeout(holdTimer);
+          holdTimer = setTimeout(() => {
+            longPressFired = true;
+            confirmDeletePsGame();
+          }, 550);
+        });
+        playArea.addEventListener("pointermove", (ev) => {
+          if (!holdTimer) return;
+          if (Math.abs(ev.clientX - startX) > 10 || Math.abs(ev.clientY - startY) > 10) {
+            clearTimeout(holdTimer);
+            holdTimer = null;
+          }
+        });
+        const cancelHold = (): void => {
+          if (holdTimer) {
+            clearTimeout(holdTimer);
+            holdTimer = null;
+          }
+        };
+        playArea.addEventListener("pointerup", cancelHold);
+        playArea.addEventListener("pointercancel", cancelHold);
+        playArea.addEventListener("contextmenu", (ev) => {
+          ev.preventDefault();
+          cancelHold();
+          if (!longPressFired) {
+            longPressFired = true;
+            confirmDeletePsGame();
+          }
+        });
+      }
+
+      playArea.addEventListener("click", () => {
+        if (longPressFired) {
+          longPressFired = false;
+          return;
+        }
+        if (rom.console === "ps" && rom.onDevice === false) {
+          downloadNasListener(rom);
+        } else {
+          launchListener(rom);
+        }
+      });
 
       const favBtn = h("button", {
         class: rom.isFavorite ? "fav-btn active" : "fav-btn",
@@ -582,6 +654,12 @@ export function mountGames(root: HTMLElement, isAndroid: boolean): GamesHandle {
     },
     onImportPsRoms(listener) {
       importPsRomsListener = listener;
+    },
+    onDownloadNasGame(listener) {
+      downloadNasListener = listener;
+    },
+    onDeletePsGame(listener) {
+      deletePsGameListener = listener;
     },
     onPrepareOffline(listener) {
       prepareOfflineListener = listener;

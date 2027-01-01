@@ -157,4 +157,39 @@ describe("games domain", () => {
     expect(DRIVE_WEB_SCOPES).toContain(DRIVE_FILE_SCOPE);
     expect(DRIVE_WEB_SCOPES).toContain(DRIVE_READONLY_SCOPE);
   });
+
+  it("parses NAS PS metadata on RomEntry", () => {
+    const state = parseGamesState(
+      JSON.stringify({
+        packs: {},
+        roms: [
+          {
+            console: "ps",
+            fileName: "Xenogears (J) [SLPS-01160].nas",
+            title: "Xenogears",
+            onDevice: false,
+            fromNas: true,
+            nasGameId: "Xenogears (J) [SLPS-01160]",
+            sizeBytes: 820000000,
+          },
+          {
+            console: "ps",
+            fileName: "Arc the Lad (J) [SCPS-10008].cue",
+            title: "Arc the Lad",
+            onDevice: true,
+            fromNas: true,
+            nasGameId: "Arc the Lad (J) [SCPS-10008]",
+            sizeBytes: 350000000,
+          },
+        ],
+      }),
+    );
+    expect(state).not.toBeNull();
+    expect(state!.roms).toHaveLength(2);
+    expect(state!.roms[0].onDevice).toBe(false);
+    expect(state!.roms[0].fromNas).toBe(true);
+    expect(state!.roms[0].nasGameId).toBe("Xenogears (J) [SLPS-01160]");
+    expect(state!.roms[0].sizeBytes).toBe(820000000);
+    expect(state!.roms[1].onDevice).toBe(true);
+  });
 });

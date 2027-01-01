@@ -400,14 +400,15 @@ body.android-embed .game-controls-sticky {
   overflow: hidden;
 }
 .game-badges { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
-.console-tag, .save-tag {
+.console-tag, .save-tag, .device-tag, .nas-tag {
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 6px;
   background: var(--elev-2);
   color: var(--muted);
 }
-.save-tag { color: var(--tip); background: #18362e; }
+.save-tag, .device-tag { color: var(--tip); background: #18362e; }
+.nas-tag { color: #9fc5ff; background: #1a2a42; }
 .fav-btn {
   border: 0;
   background: transparent;

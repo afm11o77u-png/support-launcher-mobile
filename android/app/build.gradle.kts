@@ -99,6 +99,17 @@ android {
         jniLibs {
             useLegacyPackaging = true
         }
+        resources {
+            excludes += setOf(
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "META-INF/INDEX.LIST",
+                "META-INF/*.SF",
+                "META-INF/*.DSA",
+                "META-INF/*.RSA",
+            )
+        }
     }
 }
 
@@ -118,6 +129,8 @@ dependencies {
     implementation(project(":libretrodroid"))
     implementation("org.apache.commons:commons-compress:1.28.0")
     implementation("org.tukaani:xz:1.10")
+    implementation("com.hierynomus:smbj:0.13.0")
+    implementation("com.github.junrar:junrar:7.5.5")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

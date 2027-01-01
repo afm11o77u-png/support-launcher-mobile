@@ -280,6 +280,12 @@ if (isAndroid) {
   games.onCancelInstall(() => window.AndroidBridge?.onCancelRomPackInstall?.());
   games.onDeletePack((consoleId) => window.AndroidBridge?.onDeleteRomPack?.(consoleId));
   games.onImportPsRoms(() => window.AndroidBridge?.onImportPsRoms?.());
+  games.onDownloadNasGame((rom) => {
+    if (rom.nasGameId) {
+      window.AndroidBridge?.onDownloadNasPsGame?.(rom.nasGameId);
+    }
+  });
+  games.onDeletePsGame((rom) => window.AndroidBridge?.onDeletePsGame?.(rom.fileName));
   games.onLaunchGame((rom) => window.AndroidBridge?.onLaunchGame?.(rom.console, rom.fileName));
   games.onToggleFavorite((rom) => window.AndroidBridge?.onToggleFavoriteGame?.(rom.console, rom.fileName));
 } else {

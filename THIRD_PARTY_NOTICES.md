@@ -17,3 +17,13 @@
 - Commit: `aa955b8ae28314ae061613f0ddf13183a98aca03` (GPL-3.0 era, prior to `7f4e5d55db`)
 - License: GNU General Public License v3.0 (GPL-3.0)
 - Notice: DuckStation core (`src/core`, `src/common`, `src/util`, and bundled dependencies) is compiled into `libduckstation_android.so` for `arm64-v8a` under the terms of the GPL-3.0 license.
+
+## SMBJ (`com.hierynomus:smbj`)
+- Repository: https://github.com/hierynomus/smbj
+- License: Apache License 2.0
+- Notice: Used for read-only SMB2/SMB3 access to user-configured NAS ROM folders.
+
+## junrar (`com.github.junrar:junrar`)
+- Repository: https://github.com/junrar/junrar
+- License: UnRAR / junrar Open Source License
+- Notice: Used for extracting RAR4 ROM archives.

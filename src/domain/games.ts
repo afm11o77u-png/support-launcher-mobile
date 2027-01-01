@@ -49,6 +49,10 @@ export interface RomEntry {
   isFavorite: boolean;
   lastPlayedAt: number;
   hasSave: boolean;
+  onDevice?: boolean;
+  fromNas?: boolean;
+  nasGameId?: string;
+  sizeBytes?: number;
 }
 
 export interface GamesState {
@@ -113,6 +117,10 @@ function asRomEntry(raw: unknown): RomEntry | null {
     isFavorite: Boolean(obj.isFavorite),
     lastPlayedAt: typeof obj.lastPlayedAt === "number" && Number.isFinite(obj.lastPlayedAt) ? obj.lastPlayedAt : 0,
     hasSave: Boolean(obj.hasSave),
+    onDevice: typeof obj.onDevice === "boolean" ? obj.onDevice : true,
+    fromNas: Boolean(obj.fromNas),
+    nasGameId: typeof obj.nasGameId === "string" && obj.nasGameId ? obj.nasGameId : undefined,
+    sizeBytes: typeof obj.sizeBytes === "number" && Number.isFinite(obj.sizeBytes) ? obj.sizeBytes : undefined,
   };
 }
 

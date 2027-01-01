@@ -19,6 +19,9 @@ class SyncCache(context: Context) {
     fun readGuideIndex(): String? = readFile(File(rootDir, "guides-index.json"))
     fun writeGuideIndex(json: String) = writeFile(File(rootDir, "guides-index.json"), json)
 
+    fun readNasPsCatalogJson(): String? = readFile(File(rootDir, "nas-ps-catalog.json"))
+    fun writeNasPsCatalogJson(json: String) = writeFile(File(rootDir, "nas-ps-catalog.json"), json)
+
     fun readGuideFile(fileName: String): String? {
         val safe = fileName.substringAfterLast('/').ifBlank { return null }
         return readFile(File(guidesDir, safe))

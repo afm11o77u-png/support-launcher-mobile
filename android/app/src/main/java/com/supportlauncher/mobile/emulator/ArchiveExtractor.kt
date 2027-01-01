@@ -1,5 +1,6 @@
 package com.supportlauncher.mobile.emulator
 
+import com.github.junrar.Archive
 import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import java.io.File
 import java.io.FileOutputStream
@@ -89,6 +90,44 @@ object ArchiveExtractor {
                             out.write(buffer, 0, read)
                         }
                     }
+                }
+                extracted++
+                onProgress?.invoke(extracted, total)
+            }
+        }
+        return extracted
+    }
+
+    /**
+     * Flat .rar (RAR4) extraction streaming each entry directly to destDir.
+     */
+    fun extractFlatRar(
+        archiveFile: File,
+        destDir: File,
+        onProgress: ((extracted: Int, total: Int) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false },
+    ): Int {
+        if (!destDir.exists()) destDir.mkdirs()
+        val destCanonical = destDir.canonicalFile
+        val destPrefix = destCanonical.path.trimEnd(File.separatorChar) + File.separatorChar
+        var extracted = 0
+
+        Archive(archiveFile).use { archive ->
+            val headers = archive.fileHeaders.filter { !it.isDirectory && it.fileName.isNotBlank() }
+            val total = headers.size
+            for (header in headers) {
+                if (isCancelled()) throw CancellationException("展開がキャンセルされました")
+                val fileName = safeFlatFileName(header.fileName) ?: continue
+                val target = File(destCanonical, fileName).canonicalFile
+                if (!target.path.startsWith(destPrefix)) {
+                    throw SecurityException("不正なアーカイブエントリ名です: ${header.fileName}")
+                }
+                FileOutputStream(target).use { out ->
+                    archive.extractFile(header, out)
+                }
+                if (isCancelled()) {
+                    target.delete()
+                    throw CancellationException("展開がキャンセルされました")
                 }
                 extracted++
                 onProgress?.invoke(extracted, total)

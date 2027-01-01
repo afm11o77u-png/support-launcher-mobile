@@ -64,9 +64,13 @@ import com.supportlauncher.mobile.emulator.EmulatorConsole
 import com.supportlauncher.mobile.emulator.EmulatorPaths
 import com.supportlauncher.mobile.emulator.EmulatorPrefs
 import com.supportlauncher.mobile.emulator.PackInstallProgress
+import com.supportlauncher.mobile.emulator.NasConfig
 import com.supportlauncher.mobile.emulator.PsBiosManager
+import com.supportlauncher.mobile.emulator.PsNasCatalog
+import com.supportlauncher.mobile.emulator.PsNasDownloader
 import com.supportlauncher.mobile.emulator.RomLibraryManager
 import com.supportlauncher.mobile.emulator.RomPackInstaller
+import com.supportlauncher.mobile.emulator.SmbNasClient
 import com.supportlauncher.mobile.sync.AndroidReleaseInfo
 import com.supportlauncher.mobile.sync.EmulatorSaveSyncLogic
 import com.supportlauncher.mobile.sync.EmulatorSaveSyncManager
@@ -105,7 +109,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var updater: AppUpdater
     private lateinit var emulatorPrefs: EmulatorPrefs
     private lateinit var romPackInstaller: RomPackInstaller
+    private lateinit var psNasDownloader: PsNasDownloader
     private var romPackInstallJob: Job? = null
+    private var nasPsDownloadJob: Job? = null
+    private var nasFieldsInitialized: Boolean = false
 
     private val emulatorLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -238,6 +245,7 @@ class MainActivity : AppCompatActivity() {
         updater = AppUpdater(httpClient)
         emulatorPrefs = EmulatorPrefs(this)
         romPackInstaller = RomPackInstaller(filesDir, httpClient, drive) { prefs.isSignedIn() }
+        psNasDownloader = PsNasDownloader(filesDir)
 
         setupYoutubeWebView()
         setupYoutubeBrowseWebView()
@@ -722,6 +730,10 @@ class MainActivity : AppCompatActivity() {
             psBiosPickerLauncher.launch(arrayOf("*/*"))
         }
 
+        binding.btnTestNasConnection.setOnClickListener {
+            testNasConnectionFromUi()
+        }
+
         binding.btnSaveSettings.setOnClickListener {
             saveSettingsFromUi()
             Toast.makeText(this, "設定を保存しました", Toast.LENGTH_SHORT).show()
@@ -1082,6 +1094,48 @@ class MainActivity : AppCompatActivity() {
             clientSecret = binding.etClientSecret.text?.toString().orEmpty(),
             folderName = binding.etFolderName.text?.toString().orEmpty(),
         )
+        prefs.nasHostPrimary = binding.etNasHostPrimary.text?.toString().orEmpty()
+        prefs.nasHostSecondary = binding.etNasHostSecondary.text?.toString().orEmpty()
+        prefs.nasShareName = binding.etNasShareName.text?.toString().orEmpty()
+        prefs.nasFolderPath = binding.etNasFolderPath.text?.toString().orEmpty()
+        prefs.nasUsername = binding.etNasUsername.text?.toString().orEmpty()
+        prefs.nasPassword = binding.etNasPassword.text?.toString().orEmpty()
+    }
+
+    private fun currentNasConfig(): NasConfig = NasConfig(
+        hostPrimary = prefs.nasHostPrimary,
+        hostSecondary = prefs.nasHostSecondary,
+        shareName = prefs.nasShareName,
+        folderPath = prefs.nasFolderPath,
+        username = prefs.nasUsername,
+        password = prefs.nasPassword,
+    )
+
+    private fun testNasConnectionFromUi() {
+        saveSettingsFromUi()
+        binding.btnTestNasConnection.isEnabled = false
+        binding.tvNasConnectionStatus.text = "NAS に接続テスト中…"
+        val config = currentNasConfig()
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = runCatching { SmbNasClient.listPsRomFiles(config) }
+            withContext(Dispatchers.Main) {
+                binding.btnTestNasConnection.isEnabled = true
+                result.onSuccess { res ->
+                    val games = PsNasCatalog.groupNasPsFiles(res.files)
+                    cache.writeNasPsCatalogJson(PsNasCatalog.serializeCatalog(games))
+                    prefs.nasLastConnectedHost = res.connectedHost
+                    val status = "接続成功: ${res.connectedHost}（${games.size} 本のゲームを検出）"
+                    prefs.nasConnectionStatus = status
+                    binding.tvNasConnectionStatus.text = status
+                    pushGamesStateToWebView()
+                    Toast.makeText(this@MainActivity, status, Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    val status = err.message ?: SmbNasClient.ERROR_UNREACHABLE
+                    prefs.nasConnectionStatus = status
+                    binding.tvNasConnectionStatus.text = status
+                }
+            }
+        }
     }
 
     private fun applyAndSaveSettings(clientId: String, clientSecret: String, folderName: String) {
@@ -1153,6 +1207,20 @@ class MainActivity : AppCompatActivity() {
             binding.rgSfcRunAhead.check(targetRunAheadId)
         }
         binding.tvPsBiosStatus.text = PsBiosManager.formatBiosStatus(filesDir)
+        if (!nasFieldsInitialized) {
+            binding.etNasHostPrimary.setText(prefs.nasHostPrimary)
+            binding.etNasHostSecondary.setText(prefs.nasHostSecondary)
+            binding.etNasShareName.setText(prefs.nasShareName)
+            binding.etNasFolderPath.setText(prefs.nasFolderPath)
+            binding.etNasUsername.setText(prefs.nasUsername)
+            binding.etNasPassword.setText(prefs.nasPassword)
+            nasFieldsInitialized = true
+        }
+        binding.tvNasConnectionStatus.text = when {
+            prefs.nasConnectionStatus.isNotBlank() -> prefs.nasConnectionStatus
+            prefs.nasLastConnectedHost.isNotBlank() -> "接続先: ${prefs.nasLastConnectedHost}"
+            else -> "NAS 接続状態: 未確認"
+        }
     }
 
     private fun resolveDisplayName(uri: Uri): String? {
@@ -1198,7 +1266,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun importPsRomsFromUris(uris: List<Uri>) {
         lifecycleScope.launch(Dispatchers.IO) {
-            val allowedExts = setOf("cue", "bin", "chd", "iso", "m3u", "zip", "7z")
+            val allowedExts = setOf("cue", "bin", "chd", "iso", "m3u", "zip", "7z", "rar")
             var importedCount = 0
             val errors = mutableListOf<String>()
             val psRomsDir = EmulatorPaths.romsDir(filesDir, EmulatorConsole.PS).apply { mkdirs() }
@@ -1222,6 +1290,7 @@ class MainActivity : AppCompatActivity() {
                         when (ext) {
                             "zip" -> ArchiveExtractor.extractFlatZip(tmpFile, psRomsDir)
                             "7z" -> ArchiveExtractor.extractFlat7z(tmpFile, psRomsDir)
+                            "rar" -> ArchiveExtractor.extractFlatRar(tmpFile, psRomsDir)
                             else -> {
                                 val dest = File(psRomsDir, safeName)
                                 if (!tmpFile.renameTo(dest)) {
@@ -1320,6 +1389,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun syncAll(silent: Boolean) {
+        refreshNasPsCatalogAsync()
         if (syncing) return
         if (!prefs.isSignedIn()) {
             if (!silent) {
@@ -1586,6 +1656,7 @@ class MainActivity : AppCompatActivity() {
                 cache.readNotesArray()?.let { pushNotesToWebView(it) }
                 cache.readGuideIndex()?.let { pushGuideIndexToWebView(it) }
                 pushGamesStateToWebView()
+                refreshNasPsCatalogAsync()
                 if (activeTabId == R.id.nav_notes || activeTabId == R.id.nav_guides || activeTabId == R.id.nav_games) {
                     val tab = when (activeTabId) {
                         R.id.nav_notes -> "notes"
@@ -1605,6 +1676,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun onRequestSync() {
             runOnUiThread {
+                refreshNasPsCatalogAsync()
                 if (prefs.isSignedIn()) {
                     syncAll(silent = true)
                 }
@@ -1666,6 +1738,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun onCancelRomPackInstall() {
             romPackInstaller.requestCancel()
+            psNasDownloader.requestCancel()
         }
 
         @JavascriptInterface
@@ -1684,6 +1757,49 @@ class MainActivity : AppCompatActivity() {
         fun onImportPsRoms() {
             runOnUiThread {
                 psRomPickerLauncher.launch(arrayOf("*/*"))
+            }
+        }
+
+        @JavascriptInterface
+        fun onDownloadNasPsGame(nasGameId: String) {
+            runOnUiThread {
+                if (romPackInstallJob?.isActive == true || nasPsDownloadJob?.isActive == true) {
+                    Toast.makeText(this@MainActivity, "別のダウンロードを実行中です。", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                val catalog = PsNasCatalog.parseCatalog(cache.readNasPsCatalogJson())
+                val game = catalog.firstOrNull { it.gameId == nasGameId }
+                if (game == null) {
+                    Toast.makeText(this@MainActivity, "NAS のゲーム情報が見つかりません。同期してからお試しください。", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                val config = currentNasConfig()
+                val preferredHost = prefs.nasLastConnectedHost.ifBlank { null }
+                nasPsDownloadJob = lifecycleScope.launch {
+                    runCatching {
+                        psNasDownloader.downloadAndInstall(game, config, preferredHost) { progress ->
+                            runOnUiThread { pushEmulatorProgressToWebView(progress) }
+                        }
+                    }
+                    pushGamesStateToWebView()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onDeletePsGame(fileName: String) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val deleted = PsNasCatalog.deleteLocalPsGame(filesDir, fileName)
+                withContext(Dispatchers.Main) {
+                    pushGamesStateToWebView()
+                    val title = RomLibraryManager.formatDisplayTitle(fileName)
+                    val msg = if (deleted) {
+                        "「$title」を端末から削除しました（NAS とメモリーカードは残っています）"
+                    } else {
+                        "端末内の ROM ファイルが見つかりませんでした"
+                    }
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                }
             }
         }
 
@@ -1721,10 +1837,39 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun refreshNasPsCatalogAsync() {
+        val config = currentNasConfig()
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = runCatching { SmbNasClient.listPsRomFiles(config) }
+            result.onSuccess { res ->
+                val games = PsNasCatalog.groupNasPsFiles(res.files)
+                cache.writeNasPsCatalogJson(PsNasCatalog.serializeCatalog(games))
+                prefs.nasLastConnectedHost = res.connectedHost
+                val status = "接続先: ${res.connectedHost}（${games.size} 本）"
+                prefs.nasConnectionStatus = status
+                withContext(Dispatchers.Main) {
+                    if (!isDestroyed && !isFinishing) {
+                        binding.tvNasConnectionStatus.text = status
+                    }
+                    pushGamesStateToWebView()
+                }
+            }.onFailure { err ->
+                val status = err.message ?: SmbNasClient.ERROR_UNREACHABLE
+                prefs.nasConnectionStatus = status
+                withContext(Dispatchers.Main) {
+                    if (!isDestroyed && !isFinishing) {
+                        binding.tvNasConnectionStatus.text = status
+                    }
+                }
+            }
+        }
+    }
+
     private fun pushGamesStateToWebView() {
         if (!webReady) return
         lifecycleScope.launch(Dispatchers.IO) {
-            val json = RomLibraryManager.buildGamesStateJson(filesDir, emulatorPrefs)
+            val nasGames = PsNasCatalog.parseCatalog(cache.readNasPsCatalogJson())
+            val json = RomLibraryManager.buildGamesStateJson(filesDir, emulatorPrefs, nasGames)
             val quoted = JSONObject.quote(json)
             withContext(Dispatchers.Main) {
                 if (!isDestroyed && !isFinishing) {
