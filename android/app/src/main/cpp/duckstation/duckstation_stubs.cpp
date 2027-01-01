@@ -86,7 +86,11 @@ std::unique_ptr<GPU> GPU::CreateHardwareRenderer() { return nullptr; }
 
 namespace ImGuiManager {
 void Initialize(float) {}
+bool Initialize(float, bool, Error*) { return true; }
+void Shutdown() {}
 void Shutdown(bool) {}
+void WindowResized(float, float) {}
+void SetSoftwareCursor(u32, std::string, float, u32) {}
 void NewFrame() {}
 void RenderOSD() {}
 void RenderTextOverlays() {}
@@ -120,6 +124,7 @@ namespace FullscreenUI {
 bool IsInitialized() { return false; }
 bool HasActiveWindow() { return false; }
 bool Initialize() { return false; }
+void Shutdown() {}
 void Shutdown(bool) {}
 void Render() {}
 bool ProcessKeyInput(u32, bool) { return false; }
@@ -215,6 +220,9 @@ size_t GetRuntimePageSize() { return static_cast<size_t>(sysconf(_SC_PAGESIZE));
 } // namespace PlatformMisc
 
 std::unique_ptr<HTTPDownloader> HTTPDownloader::Create(std::string) { return nullptr; }
+void HTTPDownloader::CreateRequest(std::string, Request::Callback, ProgressCallback*) {}
+void HTTPDownloader::WaitForAllRequests() {}
+std::string HTTPDownloader::GetExtensionForContentType(const std::string&) { return {}; }
 
 RGBA8Image::RGBA8Image() = default;
 RGBA8Image::RGBA8Image(u32 width, u32 height) : Image(width, height) {}

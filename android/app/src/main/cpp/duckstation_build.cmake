@@ -77,6 +77,11 @@ set_source_files_properties("${DS_DIR}/src/common/file_system.cpp" PROPERTIES
     COMPILE_OPTIONS "-U__ANDROID__;-include;${DS_DIR}/src/common/types.h"
 )
 
+set_source_files_properties("${DS_DIR}/src/common/memmap.cpp" PROPERTIES
+    SKIP_PRECOMPILE_HEADERS ON
+    COMPILE_OPTIONS "-U__ANDROID__;-include;${DS_DIR}/src/common/types.h;-include;${CMAKE_CURRENT_SOURCE_DIR}/duckstation/memmap_android_fix.h"
+)
+
 file(GLOB DS_RYML_SRC CONFIGURE_DEPENDS
     "${DS_DIR}/dep/rapidyaml/src/*.cpp"
     "${DS_DIR}/dep/rapidyaml/src/c4/*.cpp"
