@@ -66,6 +66,10 @@ list(REMOVE_ITEM DS_CORE_SRC
     "${DS_DIR}/src/core/achievements.cpp"
 )
 
+set_source_files_properties("${DS_DIR}/src/core/settings.cpp" PROPERTIES
+    COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/duckstation/settings_android_fix.h"
+)
+
 file(GLOB DS_RYML_SRC CONFIGURE_DEPENDS "${DS_DIR}/dep/rapidyaml/src/*.cpp" "${DS_DIR}/dep/rapidyaml/src/c4/yml/*.cpp")
 file(GLOB DS_VIXL_SRC CONFIGURE_DEPENDS "${DS_DIR}/dep/vixl/src/*.cc" "${DS_DIR}/dep/vixl/src/aarch64/*.cc")
 file(GLOB DS_CHDR_SRC CONFIGURE_DEPENDS "${DS_DIR}/dep/libchdr/src/*.c")
