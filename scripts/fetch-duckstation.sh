@@ -33,6 +33,51 @@ sed -i '/\/\/ PERF$/d; /\/\/ PROFILE$/d' "$DEST_DIR/src/common/log.cpp"
 # Fix stale __ANDROID__ reference to removed audio_expansion_mode in src/core/settings.cpp
 sed -i '/audio_expansion_mode = AudioExpansionMode::Disabled;/d' "$DEST_DIR/src/core/settings.cpp"
 
+# Fix upstream __ANDROID__ compile issues in src/core/system.cpp (zlib uncompress2, Error::SetStringView, MediaCapture)
+python3 - "$DEST_DIR/src/core/system.cpp" <<'PYEOF'
+import sys
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as f:
+    src = f.read()
+
+if "ANDROID_SYSTEM_CPP_PATCHED" not in src:
+    src = "// ANDROID_SYSTEM_CPP_PATCHED\n" + src
+    src = src.replace(
+        "const int err = uncompress2(dst.data(), &dest_len, compressed_data.data(), &source_len);",
+        "const int err = uncompress(dst.data(), &dest_len, compressed_data.data(), source_len);",
+    )
+    src = src.replace(
+        'Error::SetStringView(error, "Missing SBI file.", "The selected game requires a SBI file to run properly.");',
+        'Error::SetStringView(error, "Missing SBI file. The selected game requires a SBI file to run properly.");',
+    )
+    src = src.replace(
+        "  if (parameters.start_media_capture)\n    StartMediaCapture({});",
+        "#ifndef __ANDROID__\n  if (parameters.start_media_capture)\n    StartMediaCapture({});\n#endif",
+    )
+    src = src.replace(
+        "  if (s_media_capture)\n    StopMediaCapture();",
+        "#ifndef __ANDROID__\n  if (s_media_capture)\n    StopMediaCapture();\n#endif",
+    )
+    src = src.replace(
+        "  if (s_media_capture)\n  {\n    if (s_media_capture->GetVideoFPS()",
+        "#ifndef __ANDROID__\n  if (s_media_capture)\n  {\n    if (s_media_capture->GetVideoFPS()",
+    )
+    src = src.replace(
+        "      if (!g_gpu->SendDisplayToMediaCapture(s_media_capture.get())) [[unlikely]]\n        StopMediaCapture();\n    }\n  }",
+        "      if (!g_gpu->SendDisplayToMediaCapture(s_media_capture.get())) [[unlikely]]\n        StopMediaCapture();\n    }\n  }\n#endif",
+    )
+    src = src.replace(
+        "static const char* GetCaptureTypeForMessage(",
+        "#ifndef __ANDROID__\nstatic const char* GetCaptureTypeForMessage(",
+    )
+    src = src.replace(
+        "  Host::OnMediaCaptureStopped();\n}\n\nstd::string System::GetGameSaveStateFileName",
+        "  Host::OnMediaCaptureStopped();\n}\n#endif\n\nstd::string System::GetGameSaveStateFileName",
+    )
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(src)
+PYEOF
+
 RES_DEST="android/app/src/main/assets/duckstation/resources"
 mkdir -p "$RES_DEST"
 cp -f "$DEST_DIR/data/resources/gamedb.yaml" "$RES_DEST/gamedb.yaml"
