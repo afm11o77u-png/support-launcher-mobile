@@ -100,6 +100,12 @@ float GetFontSize() { return 16.0f; }
 float GetGlobalScale() { return 1.0f; }
 void SetGlobalScale(float) {}
 void SetShowOSDMessages(bool) {}
+void RenderOSDMessages() {}
+void RenderSoftwareCursors() {}
+void ClearSoftwareCursor(u32) {}
+float GetWindowWidth() { return 1280.0f; }
+float GetWindowHeight() { return 720.0f; }
+void SetSoftwareCursorPosition(u32, float, float) {}
 } // namespace ImGuiManager
 
 namespace ImGuiFreeType {
@@ -151,6 +157,7 @@ void Chain::LoadStages() {}
 void Chain::ClearStages() {}
 void Chain::DestroyTextures() {}
 void Chain::Toggle() {}
+bool Chain::IsActive() const { return false; }
 bool Chain::CheckTargets(GPUTexture::Format, u32, u32, ProgressCallback*) { return false; }
 bool Chain::Apply(GPUTexture*, GPUTexture*, GPUTexture*, const GSVector4i, s32, s32, s32, s32) { return false; }
 void Initialize() {}

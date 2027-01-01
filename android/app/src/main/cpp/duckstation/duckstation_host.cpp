@@ -263,6 +263,8 @@ void Host::DisplayLoadingScreen(const char*, int, int, int) {}
 void Host::AddIconOSDMessage(std::string, const char*, std::string, float) {}
 void Host::AddKeyedOSDMessage(std::string, std::string, float) {}
 void Host::RemoveKeyedOSDMessage(std::string) {}
+void Host::AddOSDMessage(std::string, float) {}
+void Host::ClearOSDMessages() {}
 void Host::OpenURL(std::string_view url) { (void)url; }
 bool Host::CopyTextToClipboard(std::string_view text) { (void)text; return false; }
 void Host::SetMouseMode(bool relative, bool hide_cursor) { (void)relative; (void)hide_cursor; }
