@@ -77,12 +77,6 @@ void WriteFmtArgs(const char* channelName, const char* functionName, LOGLEVEL le
 }
 } // namespace Log
 
-void GPUDevice::RenderImGui() {}
-bool GPUDevice::UpdateImGuiFontTexture() { return true; }
-std::unique_ptr<GPUDevice> GPUDevice::CreateDeviceForAPI(RenderAPI api) { (void)api; return nullptr; }
-bool GPUDevice::CompileGLSLShaderToVulkanSpv(GPUShaderStage, GPUShaderLanguage, std::string_view, const char*, bool, bool,
-                                             DynamicHeapArray<u8>*, Error*) { return false; }
-
 std::unique_ptr<GPU> GPU::CreateHardwareRenderer() { return nullptr; }
 
 namespace ImGuiManager {
