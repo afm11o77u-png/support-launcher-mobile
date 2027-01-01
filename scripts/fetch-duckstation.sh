@@ -34,48 +34,54 @@ sed -i '/\/\/ PERF$/d; /\/\/ PROFILE$/d' "$DEST_DIR/src/common/log.cpp"
 sed -i '/audio_expansion_mode = AudioExpansionMode::Disabled;/d' "$DEST_DIR/src/core/settings.cpp"
 
 # Fix upstream __ANDROID__ compile issues in src/core/system.cpp (zlib uncompress2, Error::SetStringView, MediaCapture)
+git -C "$DEST_DIR" checkout -- src/core/system.cpp
 python3 - "$DEST_DIR/src/core/system.cpp" <<'PYEOF'
 import sys
 path = sys.argv[1]
 with open(path, "r", encoding="utf-8") as f:
-    src = f.read()
+    src = f.read().replace("\r\n", "\n")
 
-if "ANDROID_SYSTEM_CPP_PATCHED" not in src:
-    src = "// ANDROID_SYSTEM_CPP_PATCHED\n" + src
-    src = src.replace(
+replacements = [
+    (
         "const int err = uncompress2(dst.data(), &dest_len, compressed_data.data(), &source_len);",
         "const int err = uncompress(dst.data(), &dest_len, compressed_data.data(), source_len);",
-    )
-    src = src.replace(
+    ),
+    (
         'Error::SetStringView(error, "Missing SBI file.", "The selected game requires a SBI file to run properly.");',
         'Error::SetStringView(error, "Missing SBI file. The selected game requires a SBI file to run properly.");',
-    )
-    src = src.replace(
+    ),
+    (
         "  if (parameters.start_media_capture)\n    StartMediaCapture({});",
         "#ifndef __ANDROID__\n  if (parameters.start_media_capture)\n    StartMediaCapture({});\n#endif",
-    )
-    src = src.replace(
+    ),
+    (
         "  if (s_media_capture)\n    StopMediaCapture();",
         "#ifndef __ANDROID__\n  if (s_media_capture)\n    StopMediaCapture();\n#endif",
-    )
-    src = src.replace(
+    ),
+    (
         "  if (s_media_capture && s_media_capture->IsCapturingVideo()) [[unlikely]]",
         "#ifndef __ANDROID__\n  if (s_media_capture && s_media_capture->IsCapturingVideo()) [[unlikely]]",
-    )
-    src = src.replace(
+    ),
+    (
         "      if (!g_gpu->SendDisplayToMediaCapture(s_media_capture.get())) [[unlikely]]\n        StopMediaCapture();\n    }\n  }",
         "      if (!g_gpu->SendDisplayToMediaCapture(s_media_capture.get())) [[unlikely]]\n        StopMediaCapture();\n    }\n  }\n#endif",
-    )
-    src = src.replace(
+    ),
+    (
         "static std::string_view GetCaptureTypeForMessage(",
         "#ifndef __ANDROID__\nstatic std::string_view GetCaptureTypeForMessage(",
-    )
-    src = src.replace(
+    ),
+    (
         "  Host::OnMediaCaptureStopped();\n}\n\nstd::string System::GetGameSaveStateFileName",
         "  Host::OnMediaCaptureStopped();\n}\n#endif\n\nstd::string System::GetGameSaveStateFileName",
-    )
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(src)
+    ),
+]
+
+for old, new in replacements:
+    assert old in src, f"Pattern not found in system.cpp: {old!r}"
+    src = src.replace(old, new, 1)
+
+with open(path, "w", encoding="utf-8", newline="\n") as f:
+    f.write(src)
 PYEOF
 
 RES_DEST="android/app/src/main/assets/duckstation/resources"
