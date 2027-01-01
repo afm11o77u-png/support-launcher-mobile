@@ -36,7 +36,7 @@ static bool DummyFontBuilderBuild(ImFontAtlas* atlas)
     atlas->TexPixelsAlpha8 = static_cast<unsigned char*>(IM_ALLOC(1));
     atlas->TexPixelsAlpha8[0] = 0xFF;
   }
-  atlas->SetTexID(static_cast<ImTextureID>(1));
+  atlas->SetTexID(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(1)));
   atlas->TexReady = true;
   return true;
 }
