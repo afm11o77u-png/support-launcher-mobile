@@ -39,7 +39,6 @@ set(DS_UTIL_SRC
     "${DS_DIR}/src/util/gpu_shader_cache.cpp"
     "${DS_DIR}/src/util/gpu_texture.cpp"
     "${DS_DIR}/src/util/host.cpp"
-    "${DS_DIR}/src/util/image.cpp"
     "${DS_DIR}/src/util/ini_settings_interface.cpp"
     "${DS_DIR}/src/util/input_manager.cpp"
     "${DS_DIR}/src/util/input_source.cpp"

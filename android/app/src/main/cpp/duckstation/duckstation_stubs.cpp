@@ -177,8 +177,6 @@ size_t GetRuntimePageSize() { return static_cast<size_t>(sysconf(_SC_PAGESIZE));
 
 std::unique_ptr<HTTPDownloader> HTTPDownloader::Create(std::string) { return nullptr; }
 
-void Host::DisplayLoadingScreen(const char*, int, int, int) {}
-
 RGBA8Image::RGBA8Image() = default;
 RGBA8Image::RGBA8Image(u32 width, u32 height) : Image(width, height) {}
 RGBA8Image::RGBA8Image(u32 width, u32 height, const u32* pixels) : Image(width, height, pixels) {}
