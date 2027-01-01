@@ -30,6 +30,8 @@ echo "Fetched DuckStation ($ACTUAL_COMMIT) into $DEST_DIR"
 
 # Fix upstream Android logPriority[LOGLEVEL_COUNT] array size mismatch in src/common/log.cpp
 sed -i '/\/\/ PERF$/d; /\/\/ PROFILE$/d' "$DEST_DIR/src/common/log.cpp"
+# Fix stale __ANDROID__ reference to removed audio_expansion_mode in src/core/settings.cpp
+sed -i '/audio_expansion_mode = AudioExpansionMode::Disabled;/d' "$DEST_DIR/src/core/settings.cpp"
 
 RES_DEST="android/app/src/main/assets/duckstation/resources"
 mkdir -p "$RES_DEST"
