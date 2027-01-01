@@ -41,6 +41,7 @@ typedef enum {
 
 typedef enum {
   shaderc_compilation_status_success = 0,
+  shaderc_compilation_status_internal_error = 4,
 } shaderc_compilation_status;
 
 shaderc_compiler_t shaderc_compiler_initialize(void);
@@ -48,7 +49,7 @@ void shaderc_compiler_release(shaderc_compiler_t);
 shaderc_compile_options_t shaderc_compile_options_initialize(void);
 void shaderc_compile_options_release(shaderc_compile_options_t);
 void shaderc_compile_options_set_source_language(shaderc_compile_options_t, shaderc_source_language);
-void shaderc_compile_options_set_generate_debug_info(shaderc_compile_options_t);
+void shaderc_compile_options_set_generate_debug_info(shaderc_compile_options_t, bool, bool);
 void shaderc_compile_options_set_optimization_level(shaderc_compile_options_t, shaderc_optimization_level);
 void shaderc_compile_options_set_target_env(shaderc_compile_options_t, shaderc_target_env, uint32_t);
 const char* shaderc_compilation_status_to_string(shaderc_compilation_status);

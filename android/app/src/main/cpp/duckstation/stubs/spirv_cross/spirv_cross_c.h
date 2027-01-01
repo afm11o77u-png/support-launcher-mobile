@@ -2,6 +2,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define SPVC_C_API_VERSION_MAJOR 0
+
 #ifdef __cplusplus
 extern "C" {
 #endif
