@@ -798,6 +798,7 @@ class MainActivity : AppCompatActivity() {
             if (emulatorPrefs.psRendererMode != mode) {
                 emulatorPrefs.psRendererMode = mode
             }
+            updatePsQualityEnabledState(mode)
         }
 
         binding.rgPsResolutionScale.setOnCheckedChangeListener { _, checkedId ->
@@ -809,6 +810,51 @@ class MainActivity : AppCompatActivity() {
             }
             if (emulatorPrefs.psResolutionScale != scale) {
                 emulatorPrefs.psResolutionScale = scale
+            }
+        }
+
+        binding.switchPsPgxp.setOnCheckedChangeListener { _, isChecked ->
+            if (emulatorPrefs.psPgxpEnabled != isChecked) {
+                emulatorPrefs.psPgxpEnabled = isChecked
+            }
+        }
+
+        binding.btnPsTextureFilter.setOnClickListener {
+            val options = PsRendererLogic.textureFilterOptions()
+            val labels = options.map { it.second }.toTypedArray()
+            val currentIdx = options.indexOfFirst { it.first == emulatorPrefs.psTextureFilter }.coerceAtLeast(0)
+            AlertDialog.Builder(this)
+                .setTitle("テクスチャフィルター")
+                .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
+                    val selected = options[which].first
+                    emulatorPrefs.psTextureFilter = selected
+                    binding.btnPsTextureFilter.text = PsRendererLogic.textureFilterLabel(selected)
+                    dialog.dismiss()
+                }
+                .setNegativeButton("キャンセル", null)
+                .show()
+        }
+
+        binding.switchPsTrueColor.setOnCheckedChangeListener { _, isChecked ->
+            if (emulatorPrefs.psTrueColorEnabled != isChecked) {
+                emulatorPrefs.psTrueColorEnabled = isChecked
+            }
+        }
+
+        binding.switchPsWidescreen.setOnCheckedChangeListener { _, isChecked ->
+            if (emulatorPrefs.psWidescreenHackEnabled != isChecked) {
+                emulatorPrefs.psWidescreenHackEnabled = isChecked
+            }
+        }
+
+        binding.rgPsAspectRatio.setOnCheckedChangeListener { _, checkedId ->
+            val ratio = when (checkedId) {
+                R.id.rbPsAspect16_9 -> PsRendererLogic.ASPECT_RATIO_16_9
+                R.id.rbPsAspectStretch -> PsRendererLogic.ASPECT_RATIO_STRETCH
+                else -> PsRendererLogic.ASPECT_RATIO_AUTO
+            }
+            if (emulatorPrefs.psAspectRatio != ratio) {
+                emulatorPrefs.psAspectRatio = ratio
             }
         }
 
@@ -1383,6 +1429,28 @@ class MainActivity : AppCompatActivity() {
         if (binding.rgPsResolutionScale.checkedRadioButtonId != targetPsResId) {
             binding.rgPsResolutionScale.check(targetPsResId)
         }
+        val psPgxp = emulatorPrefs.psPgxpEnabled
+        if (binding.switchPsPgxp.isChecked != psPgxp) {
+            binding.switchPsPgxp.isChecked = psPgxp
+        }
+        binding.btnPsTextureFilter.text = PsRendererLogic.textureFilterLabel(emulatorPrefs.psTextureFilter)
+        val psTrueColor = emulatorPrefs.psTrueColorEnabled
+        if (binding.switchPsTrueColor.isChecked != psTrueColor) {
+            binding.switchPsTrueColor.isChecked = psTrueColor
+        }
+        val psWidescreen = emulatorPrefs.psWidescreenHackEnabled
+        if (binding.switchPsWidescreen.isChecked != psWidescreen) {
+            binding.switchPsWidescreen.isChecked = psWidescreen
+        }
+        val targetAspectId = when (emulatorPrefs.psAspectRatio) {
+            PsRendererLogic.ASPECT_RATIO_16_9 -> R.id.rbPsAspect16_9
+            PsRendererLogic.ASPECT_RATIO_STRETCH -> R.id.rbPsAspectStretch
+            else -> R.id.rbPsAspectAuto
+        }
+        if (binding.rgPsAspectRatio.checkedRadioButtonId != targetAspectId) {
+            binding.rgPsAspectRatio.check(targetAspectId)
+        }
+        updatePsQualityEnabledState(emulatorPrefs.psRendererMode)
         val psShowFps = emulatorPrefs.psShowFps
         if (binding.switchPsShowFps.isChecked != psShowFps) {
             binding.switchPsShowFps.isChecked = psShowFps
@@ -1406,6 +1474,23 @@ class MainActivity : AppCompatActivity() {
             prefs.nasLastConnectedHost.isNotBlank() -> "接続先: ${prefs.nasLastConnectedHost}"
             else -> "NAS 接続状態: 未確認"
         }
+    }
+
+    private fun updatePsQualityEnabledState(rendererMode: String) {
+        val enabled = PsRendererLogic.normalizeRendererMode(rendererMode) == PsRendererLogic.RENDERER_HARDWARE
+        binding.tvPsQualitySoftwareNotice.visibility = if (enabled) View.GONE else View.VISIBLE
+        binding.llPsQualityContainer.alpha = if (enabled) 1.0f else 0.45f
+        val radioGroups = listOf(binding.rgPsResolutionScale, binding.rgPsAspectRatio)
+        for (rg in radioGroups) {
+            rg.isEnabled = enabled
+            for (i in 0 until rg.childCount) {
+                rg.getChildAt(i).isEnabled = enabled
+            }
+        }
+        binding.switchPsPgxp.isEnabled = enabled
+        binding.btnPsTextureFilter.isEnabled = enabled
+        binding.switchPsTrueColor.isEnabled = enabled
+        binding.switchPsWidescreen.isEnabled = enabled
     }
 
     private fun resolveDisplayName(uri: Uri): String? {
@@ -2035,6 +2120,11 @@ class MainActivity : AppCompatActivity() {
                         psRendererMode = emulatorPrefs.psRendererMode,
                         psResolutionScale = emulatorPrefs.psResolutionScale,
                         psShowFps = emulatorPrefs.psShowFps,
+                        psPgxpEnabled = emulatorPrefs.psPgxpEnabled,
+                        psTextureFilter = emulatorPrefs.psTextureFilter,
+                        psTrueColorEnabled = emulatorPrefs.psTrueColorEnabled,
+                        psWidescreenHackEnabled = emulatorPrefs.psWidescreenHackEnabled,
+                        psAspectRatio = emulatorPrefs.psAspectRatio,
                     ),
                 )
             }

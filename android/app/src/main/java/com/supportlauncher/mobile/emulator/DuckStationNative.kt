@@ -27,6 +27,20 @@ object DuckStationNative {
         fastCpuEnabled: Boolean,
         useHardwareRenderer: Boolean,
         resolutionScale: Int,
+        pgxpEnabled: Boolean,
+        textureFilter: String,
+        trueColorEnabled: Boolean,
+        widescreenHackEnabled: Boolean,
+        aspectRatio: String,
+    ): Boolean
+
+    external fun nativeUpdateQualitySettings(
+        resolutionScale: Int,
+        pgxpEnabled: Boolean,
+        textureFilter: String,
+        trueColorEnabled: Boolean,
+        widescreenHackEnabled: Boolean,
+        aspectRatio: String,
     ): Boolean
 
     external fun nativeSetSurface(surface: Surface?)

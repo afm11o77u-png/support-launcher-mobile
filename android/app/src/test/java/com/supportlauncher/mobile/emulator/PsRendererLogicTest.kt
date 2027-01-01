@@ -79,4 +79,37 @@ class PsRendererLogicTest {
         assertEquals("34.5 fps (58%)", PsRendererLogic.formatFpsAndSpeedOverlay(34.5f, 57.6f))
         assertEquals("0.0 fps (0%)", PsRendererLogic.formatFpsAndSpeedOverlay(-1f, Float.NaN))
     }
+
+    @Test
+    fun psQualitySettings_hasExpectedDefaults() {
+        val defaults = PsRendererLogic.PsQualitySettings()
+        assertEquals(2, defaults.resolutionScale)
+        assertTrue(defaults.pgxpEnabled)
+        assertEquals(PsRendererLogic.TEXTURE_FILTER_NEAREST, defaults.textureFilter)
+        assertTrue(defaults.trueColorEnabled)
+        assertFalse(defaults.widescreenHackEnabled)
+        assertEquals(PsRendererLogic.ASPECT_RATIO_AUTO, defaults.aspectRatio)
+    }
+
+    @Test
+    fun normalizeTextureFilter_handlesKnownAndUnknownValues() {
+        assertEquals(PsRendererLogic.TEXTURE_FILTER_NEAREST, PsRendererLogic.normalizeTextureFilter(null))
+        assertEquals(PsRendererLogic.TEXTURE_FILTER_NEAREST, PsRendererLogic.normalizeTextureFilter("invalid"))
+        assertEquals(PsRendererLogic.TEXTURE_FILTER_BILINEAR, PsRendererLogic.normalizeTextureFilter("bilinear"))
+        assertEquals(PsRendererLogic.TEXTURE_FILTER_XBR, PsRendererLogic.normalizeTextureFilter("  xbr "))
+        assertEquals("なし（既定）", PsRendererLogic.textureFilterLabel(PsRendererLogic.TEXTURE_FILTER_NEAREST))
+        assertEquals("xBR（非常に低速）", PsRendererLogic.textureFilterLabel(PsRendererLogic.TEXTURE_FILTER_XBR))
+    }
+
+    @Test
+    fun normalizeAspectRatio_mapsToDuckStationNames() {
+        assertEquals(PsRendererLogic.ASPECT_RATIO_AUTO, PsRendererLogic.normalizeAspectRatio(null))
+        assertEquals(PsRendererLogic.ASPECT_RATIO_16_9, PsRendererLogic.normalizeAspectRatio("16:9"))
+        assertEquals(PsRendererLogic.ASPECT_RATIO_STRETCH, PsRendererLogic.normalizeAspectRatio("stretch"))
+        assertEquals("Auto (Game Native)", PsRendererLogic.toDuckStationAspectRatioName(PsRendererLogic.ASPECT_RATIO_AUTO))
+        assertEquals("16:9", PsRendererLogic.toDuckStationAspectRatioName(PsRendererLogic.ASPECT_RATIO_16_9))
+        assertEquals("Auto (Match Window)", PsRendererLogic.toDuckStationAspectRatioName(PsRendererLogic.ASPECT_RATIO_STRETCH))
+        assertEquals("自動（4:3）", PsRendererLogic.aspectRatioLabel(PsRendererLogic.ASPECT_RATIO_AUTO))
+        assertEquals("画面に合わせて伸ばす", PsRendererLogic.aspectRatioLabel(PsRendererLogic.ASPECT_RATIO_STRETCH))
+    }
 }

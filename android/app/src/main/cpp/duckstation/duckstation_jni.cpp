@@ -62,6 +62,59 @@ int s_resolutionScale = 2;
 std::atomic<bool> s_usingHardwareRenderer{false};
 std::string s_fallbackReason;
 
+int ClampResolutionScale(int scale)
+{
+  if (scale < 1)
+    return 1;
+  if (scale > 4)
+    return 4;
+  return scale;
+}
+
+std::string NormalizeTextureFilterName(const std::string& raw)
+{
+  if (auto parsed = Settings::ParseTextureFilterName(raw.c_str()); parsed.has_value())
+    return Settings::GetTextureFilterName(*parsed);
+  return Settings::GetTextureFilterName(Settings::DEFAULT_GPU_TEXTURE_FILTER);
+}
+
+std::string NormalizeAspectRatioName(const std::string& raw)
+{
+  if (auto parsed = Settings::ParseDisplayAspectRatio(raw.c_str()); parsed.has_value())
+    return Settings::GetDisplayAspectRatioName(*parsed);
+  return Settings::GetDisplayAspectRatioName(Settings::DEFAULT_DISPLAY_ASPECT_RATIO);
+}
+
+void ApplyQualitySettingsToInterface(
+    SettingsInterface& si,
+    bool useHardware,
+    int resolutionScale,
+    bool pgxpEnabled,
+    const std::string& textureFilter,
+    bool trueColorEnabled,
+    bool widescreenHackEnabled,
+    const std::string& aspectRatio)
+{
+  if (useHardware)
+  {
+    si.SetIntValue("GPU", "ResolutionScale", ClampResolutionScale(resolutionScale));
+    si.SetBoolValue("GPU", "PGXPEnable", pgxpEnabled);
+    si.SetStringValue("GPU", "TextureFilter", NormalizeTextureFilterName(textureFilter));
+    si.SetBoolValue("GPU", "TrueColor", trueColorEnabled);
+    si.SetBoolValue("GPU", "WidescreenHack", widescreenHackEnabled);
+    si.SetStringValue("Display", "AspectRatio", NormalizeAspectRatioName(aspectRatio));
+  }
+  else
+  {
+    si.SetIntValue("GPU", "ResolutionScale", 1);
+    si.SetBoolValue("GPU", "PGXPEnable", false);
+    si.SetStringValue("GPU", "TextureFilter", Settings::GetTextureFilterName(GPUTextureFilter::Nearest));
+    si.SetBoolValue("GPU", "TrueColor", false);
+    si.SetBoolValue("GPU", "WidescreenHack", false);
+    si.SetStringValue("Display", "AspectRatio", Settings::GetDisplayAspectRatioName(DisplayAspectRatio::Auto));
+  }
+}
+
 std::thread s_emuThread;
 std::atomic<bool> s_running{false};
 
@@ -134,7 +187,12 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
     jstring logFilePath,
     jboolean fastCpuEnabled,
     jboolean useHardwareRenderer,
-    jint resolutionScale)
+    jint resolutionScale,
+    jboolean pgxpEnabled,
+    jstring textureFilter,
+    jboolean trueColorEnabled,
+    jboolean widescreenHackEnabled,
+    jstring aspectRatio)
 {
   std::lock_guard<std::mutex> lock(s_stateMutex);
 
@@ -160,7 +218,12 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
   }
 
   s_requestedHardwareRenderer = (useHardwareRenderer == JNI_TRUE);
-  s_resolutionScale = (resolutionScale < 1) ? 1 : (resolutionScale > 4 ? 4 : static_cast<int>(resolutionScale));
+  s_resolutionScale = ClampResolutionScale(static_cast<int>(resolutionScale));
+  const bool reqPgxp = (pgxpEnabled == JNI_TRUE);
+  const std::string reqTexFilter = JStringToStd(env, textureFilter);
+  const bool reqTrueColor = (trueColorEnabled == JNI_TRUE);
+  const bool reqWidescreen = (widescreenHackEnabled == JNI_TRUE);
+  const std::string reqAspectRatio = JStringToStd(env, aspectRatio);
   s_fallbackReason.clear();
   s_usingHardwareRenderer.store(false, std::memory_order_release);
 
@@ -209,7 +272,15 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
 
   const GPURenderer targetRenderer = s_requestedHardwareRenderer ? GPURenderer::HardwareOpenGL : GPURenderer::Software;
   si.SetStringValue("GPU", "Renderer", Settings::GetRendererName(targetRenderer));
-  si.SetIntValue("GPU", "ResolutionScale", s_resolutionScale);
+  ApplyQualitySettingsToInterface(
+      si,
+      s_requestedHardwareRenderer,
+      s_resolutionScale,
+      reqPgxp,
+      reqTexFilter,
+      reqTrueColor,
+      reqWidescreen,
+      reqAspectRatio);
   si.SetBoolValue("GPU", "DisableShaderCache", true);
   si.SetBoolValue("Display", "VSync", true);
   si.SetBoolValue("Display", "ShowOSDMessages", false);
@@ -244,7 +315,10 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
   EmuFolders::EnsureFoldersExist();
 
   g_settings.Load(si, si);
-  g_settings.gpu_resolution_scale = static_cast<u32>(s_resolutionScale);
+  if (s_requestedHardwareRenderer)
+  {
+    g_settings.gpu_resolution_scale = static_cast<u32>(s_resolutionScale);
+  }
   g_settings.memory_card_types[0] = MemoryCardType::PerGameTitle;
   g_settings.memory_card_types[1] = MemoryCardType::None;
   g_settings.memory_card_use_playlist_title = true;
@@ -254,6 +328,51 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
            Settings::GetCPUFastmemModeName(g_settings.cpu_fastmem_mode),
            bios, saves);
   return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeUpdateQualitySettings(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint resolutionScale,
+    jboolean pgxpEnabled,
+    jstring textureFilter,
+    jboolean trueColorEnabled,
+    jboolean widescreenHackEnabled,
+    jstring aspectRatio)
+{
+  if (!s_running.load(std::memory_order_acquire) ||
+      !s_usingHardwareRenderer.load(std::memory_order_acquire))
+  {
+    return JNI_FALSE;
+  }
+
+  const int clampedScale = ClampResolutionScale(static_cast<int>(resolutionScale));
+  const bool reqPgxp = (pgxpEnabled == JNI_TRUE);
+  const std::string reqTexFilter = JStringToStd(env, textureFilter);
+  const bool reqTrueColor = (trueColorEnabled == JNI_TRUE);
+  const bool reqWidescreen = (widescreenHackEnabled == JNI_TRUE);
+  const std::string reqAspectRatio = JStringToStd(env, aspectRatio);
+
+  bool applied = false;
+  AndroidDuckHost::RunOnCPUThreadBlocking([&]() {
+    if (!s_settingsInterface || System::GetState() == System::State::Shutdown)
+      return;
+
+    s_resolutionScale = clampedScale;
+    ApplyQualitySettingsToInterface(
+        *s_settingsInterface,
+        true,
+        clampedScale,
+        reqPgxp,
+        reqTexFilter,
+        reqTrueColor,
+        reqWidescreen,
+        reqAspectRatio);
+    System::ApplySettings(false);
+    applied = true;
+  });
+  return applied ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL

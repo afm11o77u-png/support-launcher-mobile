@@ -1,15 +1,34 @@
 package com.supportlauncher.mobile.emulator
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.supportlauncher.mobile.sync.FavoriteEntry
 import org.json.JSONObject
 import java.time.Instant
 
-class EmulatorPrefs(context: Context) {
+class EmulatorPrefs internal constructor(
     // Main-process preferences (favorites & recent played).
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs: SharedPreferences,
     // Separate file for :emulator process settings so writes never clobber main-process state.
-    private val runtimePrefs = context.getSharedPreferences(RUNTIME_PREFS_NAME, Context.MODE_PRIVATE)
+    private val runtimePrefs: SharedPreferences,
+) {
+    constructor(context: Context) : this(
+        prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+        runtimePrefs = context.getSharedPreferences(RUNTIME_PREFS_NAME, Context.MODE_PRIVATE),
+    )
+
+    init {
+        migratePsShowFpsDefaultIfNeeded()
+    }
+
+    internal fun migratePsShowFpsDefaultIfNeeded() {
+        if (!prefs.getBoolean(KEY_PS_SHOW_FPS_MIGRATED_V1, false)) {
+            prefs.edit()
+                .putBoolean(KEY_PS_SHOW_FPS, true)
+                .putBoolean(KEY_PS_SHOW_FPS_MIGRATED_V1, true)
+                .commit()
+        }
+    }
 
     fun isFavorite(console: EmulatorConsole, fileName: String): Boolean =
         gameKey(console, fileName) in getFavorites()
@@ -188,10 +207,63 @@ class EmulatorPrefs(context: Context) {
         }
 
     var psShowFps: Boolean
-        get() = prefs.getBoolean(KEY_PS_SHOW_FPS, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_PS_SHOW_FPS, value).commit()
+        get() {
+            migratePsShowFpsDefaultIfNeeded()
+            return prefs.getBoolean(KEY_PS_SHOW_FPS, true)
         }
+        set(value) {
+            prefs.edit()
+                .putBoolean(KEY_PS_SHOW_FPS, value)
+                .putBoolean(KEY_PS_SHOW_FPS_MIGRATED_V1, true)
+                .commit()
+        }
+
+    var psPgxpEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PS_PGXP_ENABLED, PsRendererLogic.DEFAULT_PGXP_ENABLED)
+        set(value) {
+            prefs.edit().putBoolean(KEY_PS_PGXP_ENABLED, value).commit()
+        }
+
+    var psTextureFilter: String
+        get() = PsRendererLogic.normalizeTextureFilter(
+            prefs.getString(KEY_PS_TEXTURE_FILTER, PsRendererLogic.DEFAULT_TEXTURE_FILTER),
+        )
+        set(value) {
+            prefs.edit()
+                .putString(KEY_PS_TEXTURE_FILTER, PsRendererLogic.normalizeTextureFilter(value))
+                .commit()
+        }
+
+    var psTrueColorEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PS_TRUE_COLOR_ENABLED, PsRendererLogic.DEFAULT_TRUE_COLOR_ENABLED)
+        set(value) {
+            prefs.edit().putBoolean(KEY_PS_TRUE_COLOR_ENABLED, value).commit()
+        }
+
+    var psWidescreenHackEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PS_WIDESCREEN_HACK_ENABLED, PsRendererLogic.DEFAULT_WIDESCREEN_HACK_ENABLED)
+        set(value) {
+            prefs.edit().putBoolean(KEY_PS_WIDESCREEN_HACK_ENABLED, value).commit()
+        }
+
+    var psAspectRatio: String
+        get() = PsRendererLogic.normalizeAspectRatio(
+            prefs.getString(KEY_PS_ASPECT_RATIO, PsRendererLogic.DEFAULT_ASPECT_RATIO),
+        )
+        set(value) {
+            prefs.edit()
+                .putString(KEY_PS_ASPECT_RATIO, PsRendererLogic.normalizeAspectRatio(value))
+                .commit()
+        }
+
+    fun getPsQualitySettings(): PsRendererLogic.PsQualitySettings = PsRendererLogic.PsQualitySettings(
+        resolutionScale = psResolutionScale,
+        pgxpEnabled = psPgxpEnabled,
+        textureFilter = psTextureFilter,
+        trueColorEnabled = psTrueColorEnabled,
+        widescreenHackEnabled = psWidescreenHackEnabled,
+        aspectRatio = psAspectRatio,
+    )
 
     private fun readRuntimeString(key: String, default: String): String {
         if (runtimePrefs.contains(key)) {
@@ -232,6 +304,12 @@ class EmulatorPrefs(context: Context) {
         private const val KEY_PS_RENDERER_MODE = "ps_renderer_mode"
         private const val KEY_PS_RESOLUTION_SCALE = "ps_resolution_scale"
         private const val KEY_PS_SHOW_FPS = "ps_show_fps"
+        private const val KEY_PS_SHOW_FPS_MIGRATED_V1 = "ps_show_fps_migrated_v1"
+        private const val KEY_PS_PGXP_ENABLED = "ps_pgxp_enabled"
+        private const val KEY_PS_TEXTURE_FILTER = "ps_texture_filter"
+        private const val KEY_PS_TRUE_COLOR_ENABLED = "ps_true_color_enabled"
+        private const val KEY_PS_WIDESCREEN_HACK_ENABLED = "ps_widescreen_hack_enabled"
+        private const val KEY_PS_ASPECT_RATIO = "ps_aspect_ratio"
         private const val MAX_RECENT_ENTRIES = 60
 
         const val RUN_AHEAD_OFF = 0

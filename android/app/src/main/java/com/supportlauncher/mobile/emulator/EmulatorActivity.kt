@@ -73,10 +73,15 @@ class EmulatorActivity : AppCompatActivity() {
     private var useMesen2 = false
     private var useDuckStation = false
     private var mesenShowFps = false
-    private var psShowFps = false
+    private var psShowFps = true
     private var psFastCpuEnabled = false
     private var psRendererMode = PsRendererLogic.RENDERER_HARDWARE
     private var psResolutionScale = PsRendererLogic.DEFAULT_RESOLUTION_SCALE
+    private var psPgxpEnabled = PsRendererLogic.DEFAULT_PGXP_ENABLED
+    private var psTextureFilter = PsRendererLogic.DEFAULT_TEXTURE_FILTER
+    private var psTrueColorEnabled = PsRendererLogic.DEFAULT_TRUE_COLOR_ENABLED
+    private var psWidescreenHackEnabled = PsRendererLogic.DEFAULT_WIDESCREEN_HACK_ENABLED
+    private var psAspectRatio = PsRendererLogic.DEFAULT_ASPECT_RATIO
     private var isPsPaused = false
     private var sfcRunAheadFrames = EmulatorPrefs.RUN_AHEAD_OFF
     private var currentSpeed = 1
@@ -140,6 +145,15 @@ class EmulatorActivity : AppCompatActivity() {
         )
         psResolutionScale = PsRendererLogic.normalizeResolutionScale(
             intent.getIntExtra(EXTRA_PS_RESOLUTION_SCALE, prefs.psResolutionScale),
+        )
+        psPgxpEnabled = intent.getBooleanExtra(EXTRA_PS_PGXP_ENABLED, prefs.psPgxpEnabled)
+        psTextureFilter = PsRendererLogic.normalizeTextureFilter(
+            intent.getStringExtra(EXTRA_PS_TEXTURE_FILTER) ?: prefs.psTextureFilter,
+        )
+        psTrueColorEnabled = intent.getBooleanExtra(EXTRA_PS_TRUE_COLOR_ENABLED, prefs.psTrueColorEnabled)
+        psWidescreenHackEnabled = intent.getBooleanExtra(EXTRA_PS_WIDESCREEN_HACK_ENABLED, prefs.psWidescreenHackEnabled)
+        psAspectRatio = PsRendererLogic.normalizeAspectRatio(
+            intent.getStringExtra(EXTRA_PS_ASPECT_RATIO) ?: prefs.psAspectRatio,
         )
         sfcRunAheadFrames = if (console == EmulatorConsole.SFC) {
             EmulatorPrefs.normalizeSfcRunAheadFrames(
@@ -319,11 +333,11 @@ class EmulatorActivity : AppCompatActivity() {
                 } else {
                     "0.0 fps"
                 }
-                textSize = 12f
+                textSize = if (useDuckStation) 10f else 12f
                 setTextColor(Color.WHITE)
-                setBackgroundColor(Color.argb(160, 0, 0, 0))
-                val padH = (8 * density).toInt()
-                val padV = (4 * density).toInt()
+                setBackgroundColor(if (useDuckStation) Color.argb(110, 0, 0, 0) else Color.argb(160, 0, 0, 0))
+                val padH = ((if (useDuckStation) 5 else 8) * density).toInt()
+                val padV = ((if (useDuckStation) 2 else 4) * density).toInt()
                 setPadding(padH, padV, padH, padV)
             }
             val fpsLp = FrameLayout.LayoutParams(
@@ -331,8 +345,8 @@ class EmulatorActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.START,
             ).apply {
-                topMargin = (8 * density).toInt()
-                marginStart = (8 * density).toInt()
+                topMargin = ((if (useDuckStation) 4 else 8) * density).toInt()
+                marginStart = ((if (useDuckStation) 4 else 8) * density).toInt()
             }
             rootLayout.addView(tvFpsOverlay, fpsLp)
         }
@@ -417,6 +431,11 @@ class EmulatorActivity : AppCompatActivity() {
                     psFastCpuEnabled,
                     rendererSelection.useHardwareRenderer,
                     psResolutionScale,
+                    psPgxpEnabled,
+                    psTextureFilter,
+                    psTrueColorEnabled,
+                    psWidescreenHackEnabled,
+                    PsRendererLogic.toDuckStationAspectRatioName(psAspectRatio),
                 ),
             ) {
                 DuckStationNative.nativeGetLastError().ifBlank { "DuckStation の初期化に失敗しました" }
@@ -746,6 +765,7 @@ class EmulatorActivity : AppCompatActivity() {
                 "早送り切替 (現在: ${currentSpeed}x)",
                 PsMenuLogic.formatDiscMenuLabel(discCount, currentDiscIndex),
                 PsMenuLogic.formatPauseMenuLabel(isPsPaused),
+                "画質",
                 padLabel,
                 "十字キー: ${dpadModeLabel(prefs.dpadMode)}",
                 "タッチキーの大きさ (${prefs.touchScalePercent}%)",
@@ -772,15 +792,16 @@ class EmulatorActivity : AppCompatActivity() {
                                 Toast.makeText(this, "再開しました", Toast.LENGTH_SHORT).show()
                             }
                         }
-                        5 -> {
+                        5 -> showPsQualityDialog()
+                        6 -> {
                             virtualPadVisible = !virtualPadVisible
                             prefs.virtualControllerEnabled = virtualPadVisible
                             virtualController.visibility = if (virtualPadVisible) View.VISIBLE else View.GONE
                         }
-                        6 -> showDpadModeDialog()
-                        7 -> showTouchScaleDialog()
-                        8 -> showOpacityDialog()
-                        9 -> {
+                        7 -> showDpadModeDialog()
+                        8 -> showTouchScaleDialog()
+                        9 -> showOpacityDialog()
+                        10 -> {
                             DuckStationNative.nativeReset()
                             if (isPsPaused) {
                                 isPsPaused = false
@@ -789,7 +810,7 @@ class EmulatorActivity : AppCompatActivity() {
                             }
                             Toast.makeText(this, "リセットしました", Toast.LENGTH_SHORT).show()
                         }
-                        10 -> {
+                        11 -> {
                             isExiting = true
                             runCatching { DuckStationNative.nativeStop() }
                             finish()
@@ -941,6 +962,117 @@ class EmulatorActivity : AppCompatActivity() {
             }
             .setNegativeButton("戻る", null)
             .show()
+    }
+
+    private fun showPsQualityDialog() {
+        if (!DuckStationNative.nativeIsUsingHardwareRenderer()) {
+            AlertDialog.Builder(this)
+                .setTitle("画質")
+                .setMessage("現在はソフトウェア描画で動作しているため、画質設定は利用できません（ハードウェア描画時のみ有効です）。")
+                .setPositiveButton("閉じる", null)
+                .show()
+            return
+        }
+
+        val items = arrayOf(
+            "内部解像度: ×$psResolutionScale",
+            "PGXP（ポリゴン・テクスチャ補正）: ${if (psPgxpEnabled) "オン" else "オフ"}（CPU負荷増）",
+            "テクスチャフィルター: ${PsRendererLogic.textureFilterLabel(psTextureFilter)}",
+            "24 ビット色 (True Color): ${if (psTrueColorEnabled) "オン" else "オフ"}",
+            "ワイド画面化 (16:9): ${if (psWidescreenHackEnabled) "オン" else "オフ"}（表示崩れ注意）",
+            "画面の縦横比: ${PsRendererLogic.aspectRatioLabel(psAspectRatio)}",
+        )
+
+        AlertDialog.Builder(this)
+            .setTitle("画質（変更はすぐ反映されます）")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> {
+                        val scales = arrayOf("×1", "×2（既定）", "×3", "×4")
+                        val currentIdx = (psResolutionScale - 1).coerceIn(0, 3)
+                        AlertDialog.Builder(this)
+                            .setTitle("内部解像度")
+                            .setSingleChoiceItems(scales, currentIdx) { dialog, idx ->
+                                psResolutionScale = idx + 1
+                                applyPsQualitySettings()
+                                dialog.dismiss()
+                                showPsQualityDialog()
+                            }
+                            .setNegativeButton("戻る") { _, _ -> showPsQualityDialog() }
+                            .show()
+                    }
+                    1 -> {
+                        psPgxpEnabled = !psPgxpEnabled
+                        applyPsQualitySettings()
+                        showPsQualityDialog()
+                    }
+                    2 -> {
+                        val options = PsRendererLogic.textureFilterOptions()
+                        val labels = options.map { it.second }.toTypedArray()
+                        val currentIdx = options.indexOfFirst { it.first == psTextureFilter }.coerceAtLeast(0)
+                        AlertDialog.Builder(this)
+                            .setTitle("テクスチャフィルター")
+                            .setSingleChoiceItems(labels, currentIdx) { dialog, idx ->
+                                psTextureFilter = options[idx].first
+                                applyPsQualitySettings()
+                                dialog.dismiss()
+                                showPsQualityDialog()
+                            }
+                            .setNegativeButton("戻る") { _, _ -> showPsQualityDialog() }
+                            .show()
+                    }
+                    3 -> {
+                        psTrueColorEnabled = !psTrueColorEnabled
+                        applyPsQualitySettings()
+                        showPsQualityDialog()
+                    }
+                    4 -> {
+                        psWidescreenHackEnabled = !psWidescreenHackEnabled
+                        applyPsQualitySettings()
+                        showPsQualityDialog()
+                    }
+                    5 -> {
+                        val options = PsRendererLogic.aspectRatioOptions()
+                        val labels = options.map { it.second }.toTypedArray()
+                        val currentIdx = options.indexOfFirst { it.first == psAspectRatio }.coerceAtLeast(0)
+                        AlertDialog.Builder(this)
+                            .setTitle("画面の縦横比")
+                            .setSingleChoiceItems(labels, currentIdx) { dialog, idx ->
+                                psAspectRatio = options[idx].first
+                                applyPsQualitySettings()
+                                dialog.dismiss()
+                                showPsQualityDialog()
+                            }
+                            .setNegativeButton("戻る") { _, _ -> showPsQualityDialog() }
+                            .show()
+                    }
+                }
+            }
+            .setNegativeButton("閉じる", null)
+            .show()
+    }
+
+    private fun applyPsQualitySettings() {
+        prefs.psResolutionScale = psResolutionScale
+        prefs.psPgxpEnabled = psPgxpEnabled
+        prefs.psTextureFilter = psTextureFilter
+        prefs.psTrueColorEnabled = psTrueColorEnabled
+        prefs.psWidescreenHackEnabled = psWidescreenHackEnabled
+        prefs.psAspectRatio = psAspectRatio
+
+        val applied = DuckStationNative.nativeUpdateQualitySettings(
+            psResolutionScale,
+            psPgxpEnabled,
+            psTextureFilter,
+            psTrueColorEnabled,
+            psWidescreenHackEnabled,
+            PsRendererLogic.toDuckStationAspectRatioName(psAspectRatio),
+        )
+        if (applied) {
+            Toast.makeText(this, "画質設定を反映しました", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "画質設定の即時反映に失敗しました", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun showPsStateSlotDialog(isSave: Boolean) {
@@ -1290,6 +1422,11 @@ class EmulatorActivity : AppCompatActivity() {
         private const val EXTRA_PS_RENDERER_MODE = "ps_renderer_mode"
         private const val EXTRA_PS_RESOLUTION_SCALE = "ps_resolution_scale"
         private const val EXTRA_PS_SHOW_FPS = "ps_show_fps"
+        private const val EXTRA_PS_PGXP_ENABLED = "ps_pgxp_enabled"
+        private const val EXTRA_PS_TEXTURE_FILTER = "ps_texture_filter"
+        private const val EXTRA_PS_TRUE_COLOR_ENABLED = "ps_true_color_enabled"
+        private const val EXTRA_PS_WIDESCREEN_HACK_ENABLED = "ps_widescreen_hack_enabled"
+        private const val EXTRA_PS_ASPECT_RATIO = "ps_aspect_ratio"
         const val EXTRA_RESULT_SFC_RUN_AHEAD_FRAMES = "result_sfc_run_ahead_frames"
         private const val PRE_LAUNCH_SYNC_TIMEOUT_MS = 6_000L
 
@@ -1303,7 +1440,12 @@ class EmulatorActivity : AppCompatActivity() {
             psFastCpuEnabled: Boolean = false,
             psRendererMode: String = PsRendererLogic.RENDERER_HARDWARE,
             psResolutionScale: Int = PsRendererLogic.DEFAULT_RESOLUTION_SCALE,
-            psShowFps: Boolean = false,
+            psShowFps: Boolean = true,
+            psPgxpEnabled: Boolean = PsRendererLogic.DEFAULT_PGXP_ENABLED,
+            psTextureFilter: String = PsRendererLogic.DEFAULT_TEXTURE_FILTER,
+            psTrueColorEnabled: Boolean = PsRendererLogic.DEFAULT_TRUE_COLOR_ENABLED,
+            psWidescreenHackEnabled: Boolean = PsRendererLogic.DEFAULT_WIDESCREEN_HACK_ENABLED,
+            psAspectRatio: String = PsRendererLogic.DEFAULT_ASPECT_RATIO,
         ): Intent {
             return Intent(context, EmulatorActivity::class.java).apply {
                 putExtra(EXTRA_CONSOLE, console.id)
@@ -1318,6 +1460,11 @@ class EmulatorActivity : AppCompatActivity() {
                 putExtra(EXTRA_PS_RENDERER_MODE, PsRendererLogic.normalizeRendererMode(psRendererMode))
                 putExtra(EXTRA_PS_RESOLUTION_SCALE, PsRendererLogic.normalizeResolutionScale(psResolutionScale))
                 putExtra(EXTRA_PS_SHOW_FPS, psShowFps)
+                putExtra(EXTRA_PS_PGXP_ENABLED, psPgxpEnabled)
+                putExtra(EXTRA_PS_TEXTURE_FILTER, PsRendererLogic.normalizeTextureFilter(psTextureFilter))
+                putExtra(EXTRA_PS_TRUE_COLOR_ENABLED, psTrueColorEnabled)
+                putExtra(EXTRA_PS_WIDESCREEN_HACK_ENABLED, psWidescreenHackEnabled)
+                putExtra(EXTRA_PS_ASPECT_RATIO, PsRendererLogic.normalizeAspectRatio(psAspectRatio))
             }
         }
 
