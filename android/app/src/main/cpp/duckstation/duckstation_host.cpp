@@ -25,6 +25,8 @@
 
 #include <android/log.h>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -43,6 +45,7 @@ void WriteLine(int prio, const char* channelName, std::string_view message);
 
 namespace AndroidDuckHost {
 static std::mutex s_cpuQueueMutex;
+static std::condition_variable s_cpuQueueCv;
 static std::deque<std::function<void()>> s_cpuQueue;
 static std::mutex s_errorMutex;
 static std::string s_lastError;
@@ -78,6 +81,38 @@ void ClearCpuQueue()
 {
   std::lock_guard<std::mutex> lock(s_cpuQueueMutex);
   s_cpuQueue.clear();
+}
+
+void WaitForCpuQueue(int timeoutMs)
+{
+  std::unique_lock<std::mutex> lock(s_cpuQueueMutex);
+  if (s_cpuQueue.empty())
+  {
+    s_cpuQueueCv.wait_for(lock, std::chrono::milliseconds(timeoutMs), []() {
+      return !s_cpuQueue.empty();
+    });
+  }
+}
+
+void RunOnCPUThreadBlocking(std::function<void()> function)
+{
+  std::mutex doneMutex;
+  std::condition_variable doneCv;
+  bool done = false;
+  {
+    std::lock_guard<std::mutex> lock(s_cpuQueueMutex);
+    s_cpuQueue.push_back([&]() {
+      function();
+      {
+        std::lock_guard<std::mutex> dl(doneMutex);
+        done = true;
+      }
+      doneCv.notify_one();
+    });
+  }
+  s_cpuQueueCv.notify_one();
+  std::unique_lock<std::mutex> dl(doneMutex);
+  doneCv.wait(dl, [&done]() { return done; });
 }
 } // namespace AndroidDuckHost
 
@@ -256,9 +291,16 @@ void Host::PumpMessagesOnCPUThread()
 
 void Host::RunOnCPUThread(std::function<void()> function, bool block)
 {
-  (void)block;
-  std::lock_guard<std::mutex> lock(AndroidDuckHost::s_cpuQueueMutex);
-  AndroidDuckHost::s_cpuQueue.push_back(std::move(function));
+  if (block)
+  {
+    AndroidDuckHost::RunOnCPUThreadBlocking(std::move(function));
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(AndroidDuckHost::s_cpuQueueMutex);
+    AndroidDuckHost::s_cpuQueue.push_back(std::move(function));
+  }
+  AndroidDuckHost::s_cpuQueueCv.notify_one();
 }
 
 void Host::RequestResizeHostDisplay(s32 width, s32 height)

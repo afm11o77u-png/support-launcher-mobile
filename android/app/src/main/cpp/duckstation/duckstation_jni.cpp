@@ -14,17 +14,21 @@
 #include "common/file_system.h"
 #include "common/log.h"
 #include "common/memory_settings_interface.h"
+#include "common/path.h"
+#include "fmt/format.h"
 
 #include <android/log.h>
 #include <android/native_window_jni.h>
 #include <atomic>
 #include <condition_variable>
+#include <functional>
 #include <jni.h>
 #include <memory>
 #include <mutex>
 #include <signal.h>
 #include <string>
 #include <thread>
+#include <vector>
 
 Log_SetChannel(DuckStationJNI);
 
@@ -32,6 +36,8 @@ namespace AndroidDuckHost {
 void SetLastError(std::string msg);
 std::string GetLastError();
 void ClearCpuQueue();
+void WaitForCpuQueue(int timeoutMs);
+void RunOnCPUThreadBlocking(std::function<void()> function);
 void SetPendingWindowSize(u32 width, u32 height);
 void GetPendingWindowSize(u32& width, u32& height);
 } // namespace AndroidDuckHost
@@ -114,6 +120,7 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
     jstring homeDir,
     jstring biosDir,
     jstring savesDir,
+    jstring statesDir,
     jstring resourcesDir,
     jstring logFilePath,
     jboolean fastCpuEnabled)
@@ -129,16 +136,17 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
   const std::string home = JStringToStd(env, homeDir);
   const std::string bios = JStringToStd(env, biosDir);
   const std::string saves = JStringToStd(env, savesDir);
+  const std::string states = JStringToStd(env, statesDir);
   const std::string resources = JStringToStd(env, resourcesDir);
 
-  if (home.empty() || bios.empty() || saves.empty() || resources.empty())
+  if (home.empty() || bios.empty() || saves.empty() || states.empty() || resources.empty())
   {
     AndroidDuckHost::SetLastError("DuckStation initialization directories are invalid.");
     return JNI_FALSE;
   }
 
-  INFO_LOG("[BootStage] nativeInit: fastCpuEnabled={} home={} bios={} saves={}",
-           fastCpuEnabled == JNI_TRUE ? "true" : "false", home, bios, saves);
+  INFO_LOG("[BootStage] nativeInit: fastCpuEnabled={} home={} bios={} saves={} states={}",
+           fastCpuEnabled == JNI_TRUE ? "true" : "false", home, bios, saves, states);
 
   if (!s_processStarted)
   {
@@ -158,6 +166,7 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
   EmuFolders::Resources = resources;
   EmuFolders::Bios = bios;
   EmuFolders::MemoryCards = saves;
+  EmuFolders::SaveStates = states;
 
   if (!s_settingsInterface)
   {
@@ -194,11 +203,13 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
 
   si.SetStringValue("ControllerPorts", "MultitapMode", Settings::GetMultitapModeName(MultitapMode::Disabled));
   si.SetStringValue("Audio", "Backend", AudioStream::GetBackendName(AudioBackend::AAudio));
-  si.SetStringValue("Audio", "StretchMode", AudioStream::GetStretchModeName(AudioStretchMode::Off));
+  si.SetStringValue("Audio", "StretchMode", AudioStream::GetStretchModeName(AudioStretchMode::Resample));
+  si.SetIntValue("Audio", "FastForwardVolume", 100);
   si.SetBoolValue("BIOS", "PatchFastBoot", false);
 
   si.SetStringValue("BIOS", "SearchDirectory", bios.c_str());
   si.SetStringValue("Folders", "MemoryCards", saves.c_str());
+  si.SetStringValue("Folders", "SaveStates", states.c_str());
 
   for (u32 i = 0; i < static_cast<u32>(InputSourceType::Count); i++)
     si.SetBoolValue("InputSources", InputManager::InputSourceToString(static_cast<InputSourceType>(i)), false);
@@ -206,6 +217,7 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
   EmuFolders::LoadConfig(si);
   EmuFolders::Bios = bios;
   EmuFolders::MemoryCards = saves;
+  EmuFolders::SaveStates = states;
   EmuFolders::Resources = resources;
   EmuFolders::EnsureFoldersExist();
 
@@ -404,9 +416,21 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
       bootCv.notify_one();
     }
 
-    System::Execute();
+    while (System::GetState() != System::State::Shutdown)
+    {
+      const System::State st = System::GetState();
+      if (st == System::State::Running || st == System::State::Stopping)
+      {
+        System::Execute();
+      }
+      else
+      {
+        AndroidDuckHost::WaitForCpuQueue(16);
+        Host::PumpMessagesOnCPUThread();
+      }
+    }
 
-    INFO_LOG("[BootStage] System::Execute finished, shutting down");
+    INFO_LOG("[BootStage] System loop finished, shutting down");
     s_running.store(false, std::memory_order_release);
     ImGuiManager::Shutdown();
     System::Internal::CPUThreadShutdown();
@@ -523,6 +547,248 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeGetLastError(
 {
   const std::string err = AndroidDuckHost::GetLastError();
   return env->NewStringUTF(err.c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeSetSpeed(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint multiplier)
+{
+  if (!s_running.load(std::memory_order_acquire))
+    return;
+  const int clamped = (multiplier <= 1) ? 1 : (multiplier > 8 ? 8 : multiplier);
+  Host::RunOnCPUThread([clamped]() {
+    if (!System::IsValid())
+      return;
+    if (clamped <= 1)
+    {
+      g_settings.fast_forward_speed = 0.0f;
+      System::SetFastForwardEnabled(false);
+    }
+    else
+    {
+      g_settings.fast_forward_speed = static_cast<float>(clamped);
+      System::SetFastForwardEnabled(true);
+    }
+  });
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeGetStatePath(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint slot)
+{
+  if (!s_running.load(std::memory_order_acquire) || slot < 1 || slot > 10)
+    return nullptr;
+
+  std::string outPath;
+  AndroidDuckHost::RunOnCPUThreadBlocking([&]() {
+    if (!System::IsValid())
+      return;
+    const std::string& serial = System::GetGameSerial();
+    if (!serial.empty())
+    {
+      outPath = System::GetGameSaveStateFileName(serial, static_cast<s32>(slot));
+      return;
+    }
+    const std::string& discPath = System::GetDiscPath();
+    if (!discPath.empty())
+    {
+      const std::string stem = Path::SanitizeFileName(Path::GetFileTitle(discPath));
+      if (!stem.empty())
+      {
+        outPath = Path::Combine(EmuFolders::SaveStates, fmt::format("{}_{}.sav", stem, slot));
+        return;
+      }
+    }
+    outPath = System::GetGlobalSaveStateFileName(static_cast<s32>(slot));
+  });
+
+  if (outPath.empty())
+    return nullptr;
+  return env->NewStringUTF(outPath.c_str());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeSaveState(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring statePath)
+{
+  if (!s_running.load(std::memory_order_acquire))
+    return JNI_FALSE;
+  const std::string path = JStringToStd(env, statePath);
+  if (path.empty())
+    return JNI_FALSE;
+
+  bool ok = false;
+  std::string errMsg;
+  AndroidDuckHost::RunOnCPUThreadBlocking([&]() {
+    if (!System::IsValid())
+    {
+      errMsg = "System is not running.";
+      return;
+    }
+    const bool wasPaused = System::IsPaused();
+    if (!wasPaused)
+      System::PauseSystem(true);
+
+    Error err;
+    ok = System::SaveState(path.c_str(), &err, false);
+    if (!ok)
+      errMsg = err.GetDescription();
+
+    if (!wasPaused)
+      System::PauseSystem(false);
+  });
+
+  if (!ok && !errMsg.empty())
+    AndroidDuckHost::SetLastError(std::move(errMsg));
+  return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeLoadState(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring statePath)
+{
+  if (!s_running.load(std::memory_order_acquire))
+    return JNI_FALSE;
+  const std::string path = JStringToStd(env, statePath);
+  if (path.empty())
+    return JNI_FALSE;
+
+  bool ok = false;
+  std::string errMsg;
+  AndroidDuckHost::RunOnCPUThreadBlocking([&]() {
+    if (!System::IsValid())
+    {
+      errMsg = "System is not running.";
+      return;
+    }
+    const bool wasPaused = System::IsPaused();
+    if (!wasPaused)
+      System::PauseSystem(true);
+
+    Error err;
+    ok = System::LoadState(path.c_str(), &err, false);
+    if (!ok)
+      errMsg = err.GetDescription();
+
+    if (!wasPaused)
+      System::PauseSystem(false);
+  });
+
+  if (!ok && !errMsg.empty())
+    AndroidDuckHost::SetLastError(std::move(errMsg));
+  return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeGetStateThumbnail(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring statePath)
+{
+  const std::string path = JStringToStd(env, statePath);
+  if (path.empty() || !FileSystem::FileExists(path.c_str()))
+    return nullptr;
+
+  auto info = System::GetExtendedSaveStateInfo(path.c_str());
+  if (!info.has_value())
+    return nullptr;
+
+  const u32 w = info->screenshot.GetWidth();
+  const u32 h = info->screenshot.GetHeight();
+  const u32* pixels = info->screenshot.GetPixels();
+  if (w == 0 || h == 0 || !pixels)
+    return nullptr;
+
+  const size_t pixelCount = static_cast<size_t>(w) * static_cast<size_t>(h);
+  std::vector<jint> out(2 + pixelCount);
+  out[0] = static_cast<jint>(w);
+  out[1] = static_cast<jint>(h);
+  for (size_t i = 0; i < pixelCount; ++i)
+  {
+    const u32 rgba = pixels[i];
+    const u32 argb = (rgba & 0xFF00FF00u) | ((rgba & 0x00FF0000u) >> 16) | ((rgba & 0x000000FFu) << 16);
+    out[2 + i] = static_cast<jint>(argb);
+  }
+
+  jintArray arr = env->NewIntArray(static_cast<jsize>(out.size()));
+  if (!arr)
+    return nullptr;
+  env->SetIntArrayRegion(arr, 0, static_cast<jsize>(out.size()), out.data());
+  return arr;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeGetDiscCount(
+    JNIEnv* /* env */,
+    jobject /* thiz */)
+{
+  if (!s_running.load(std::memory_order_acquire))
+    return 0;
+  jint count = 0;
+  AndroidDuckHost::RunOnCPUThreadBlocking([&]() {
+    if (System::IsValid() && System::HasMediaSubImages())
+      count = static_cast<jint>(System::GetMediaSubImageCount());
+    else if (System::IsValid() && System::HasMedia())
+      count = 1;
+  });
+  return count;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeGetCurrentDiscIndex(
+    JNIEnv* /* env */,
+    jobject /* thiz */)
+{
+  if (!s_running.load(std::memory_order_acquire))
+    return 0;
+  jint index = 0;
+  AndroidDuckHost::RunOnCPUThreadBlocking([&]() {
+    if (System::IsValid() && System::HasMediaSubImages())
+      index = static_cast<jint>(System::GetMediaSubImageIndex());
+  });
+  return index;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeGetDiscTitle(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint index)
+{
+  if (!s_running.load(std::memory_order_acquire) || index < 0)
+    return nullptr;
+  std::string title;
+  AndroidDuckHost::RunOnCPUThreadBlocking([&]() {
+    if (System::IsValid() && System::HasMediaSubImages())
+      title = System::GetMediaSubImageTitle(static_cast<u32>(index));
+  });
+  if (title.empty())
+    return nullptr;
+  return env->NewStringUTF(title.c_str());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeSwitchDisc(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint index)
+{
+  if (!s_running.load(std::memory_order_acquire) || index < 0)
+    return JNI_FALSE;
+  bool ok = false;
+  AndroidDuckHost::RunOnCPUThreadBlocking([&]() {
+    if (System::IsValid() && System::HasMediaSubImages())
+      ok = System::SwitchMediaSubImage(static_cast<u32>(index));
+  });
+  return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 } // extern "C"

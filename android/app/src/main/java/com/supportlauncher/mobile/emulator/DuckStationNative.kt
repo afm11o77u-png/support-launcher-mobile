@@ -21,6 +21,7 @@ object DuckStationNative {
         homeDir: String,
         biosDir: String,
         savesDir: String,
+        statesDir: String,
         resourcesDir: String,
         logFilePath: String,
         fastCpuEnabled: Boolean,
@@ -35,4 +36,15 @@ object DuckStationNative {
     external fun nativeSetKeyState(port: Int, buttonIndex: Int, pressed: Boolean)
     external fun nativeGetActualFps(): Float
     external fun nativeGetLastError(): String
+
+    external fun nativeSetSpeed(multiplier: Int)
+    external fun nativeGetStatePath(slot: Int): String?
+    external fun nativeSaveState(statePath: String): Boolean
+    external fun nativeLoadState(statePath: String): Boolean
+    external fun nativeGetStateThumbnail(statePath: String): IntArray?
+
+    external fun nativeGetDiscCount(): Int
+    external fun nativeGetCurrentDiscIndex(): Int
+    external fun nativeGetDiscTitle(index: Int): String?
+    external fun nativeSwitchDisc(index: Int): Boolean
 }

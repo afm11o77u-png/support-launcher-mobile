@@ -11,6 +11,8 @@ import kotlin.math.roundToInt
 class DuckStationSurfaceView(context: Context) : SurfaceView(context), SurfaceHolder.Callback, DefaultLifecycleObserver {
 
     private var hasRomLoaded = false
+    @Volatile
+    var isUserPaused = false
     private var onSurfaceReadyCallback: (() -> Unit)? = null
 
     init {
@@ -70,7 +72,7 @@ class DuckStationSurfaceView(context: Context) : SurfaceView(context), SurfaceHo
     }
 
     override fun onResume(owner: LifecycleOwner) {
-        if (hasRomLoaded) {
+        if (hasRomLoaded && !isUserPaused) {
             DuckStationNative.nativeResume()
         }
     }

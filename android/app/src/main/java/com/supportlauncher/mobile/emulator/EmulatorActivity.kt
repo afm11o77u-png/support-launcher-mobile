@@ -3,6 +3,7 @@ package com.supportlauncher.mobile.emulator
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
@@ -15,7 +16,9 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.ArrayAdapter
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
@@ -71,6 +74,7 @@ class EmulatorActivity : AppCompatActivity() {
     private var useDuckStation = false
     private var mesenShowFps = false
     private var psFastCpuEnabled = false
+    private var isPsPaused = false
     private var sfcRunAheadFrames = EmulatorPrefs.RUN_AHEAD_OFF
     private var currentSpeed = 1
     private var virtualPadVisible = true
@@ -258,7 +262,7 @@ class EmulatorActivity : AppCompatActivity() {
             setPadding((12 * density).toInt(), (6 * density).toInt(), (12 * density).toInt(), (6 * density).toInt())
             setBackgroundColor(Color.argb(160, 22, 32, 29))
             setTextColor(Color.WHITE)
-            visibility = if (useDuckStation) View.GONE else View.VISIBLE
+            visibility = View.VISIBLE
             setOnClickListener { cycleSpeed() }
         }
         btnMenu = MaterialButton(this).apply {
@@ -382,6 +386,7 @@ class EmulatorActivity : AppCompatActivity() {
             val homeDir = EmulatorPaths.duckstationHomeDir(filesDir).apply { mkdirs() }
             val biosDir = EmulatorPaths.psBiosDir(filesDir).apply { mkdirs() }
             val savesDir = EmulatorPaths.savesDir(filesDir, console).apply { mkdirs() }
+            val statesDir = EmulatorPaths.statesDir(filesDir, console).apply { mkdirs() }
             val resourcesDir = PsBiosManager.ensureDuckStationResourcesCopied(this, filesDir)
 
             check(
@@ -389,6 +394,7 @@ class EmulatorActivity : AppCompatActivity() {
                     homeDir.absolutePath,
                     biosDir.absolutePath,
                     savesDir.absolutePath,
+                    statesDir.absolutePath,
                     resourcesDir.absolutePath,
                     logFile.absolutePath,
                     psFastCpuEnabled,
@@ -645,12 +651,10 @@ class EmulatorActivity : AppCompatActivity() {
     }
 
     private fun cycleSpeed() {
-        currentSpeed = when (currentSpeed) {
-            1 -> 2
-            2 -> 3
-            else -> 1
-        }
-        if (useMesen2) {
+        currentSpeed = PsMenuLogic.nextSpeedMultiplier(currentSpeed)
+        if (useDuckStation) {
+            DuckStationNative.nativeSetSpeed(currentSpeed)
+        } else if (useMesen2) {
             Mesen2Native.nativeSetSpeed(currentSpeed)
         } else if (::retroView.isInitialized) {
             retroView.frameSpeed = currentSpeed
@@ -694,26 +698,60 @@ class EmulatorActivity : AppCompatActivity() {
         val padLabel = if (virtualPadVisible) "仮想コントローラー: ON → OFF" else "仮想コントローラー: OFF → ON"
 
         if (useDuckStation) {
+            val discCount = DuckStationNative.nativeGetDiscCount()
+            val currentDiscIndex = DuckStationNative.nativeGetCurrentDiscIndex()
             val psItems = arrayOf(
+                "クイックセーブ (スロット選択)",
+                "クイックロード (スロット選択)",
+                "早送り切替 (現在: ${currentSpeed}x)",
+                PsMenuLogic.formatDiscMenuLabel(discCount, currentDiscIndex),
+                PsMenuLogic.formatPauseMenuLabel(isPsPaused),
                 padLabel,
+                "十字キー: ${dpadModeLabel(prefs.dpadMode)}",
+                "タッチキーの大きさ (${prefs.touchScalePercent}%)",
+                "仮想パッド透過度 (${prefs.touchOpacityPercent}%)",
                 "本体リセット",
-                "ゲーム終了",
+                "セーブしてゲーム終了",
             )
             AlertDialog.Builder(this)
                 .setTitle(title)
                 .setItems(psItems) { _, which ->
                     when (which) {
-                        0 -> {
+                        0 -> showPsStateSlotDialog(isSave = true)
+                        1 -> showPsStateSlotDialog(isSave = false)
+                        2 -> cycleSpeed()
+                        3 -> showPsDiscSwapDialog(discCount, currentDiscIndex)
+                        4 -> {
+                            isPsPaused = !isPsPaused
+                            duckSurfaceView?.isUserPaused = isPsPaused
+                            if (isPsPaused) {
+                                DuckStationNative.nativePause()
+                                Toast.makeText(this, "一時停止しました", Toast.LENGTH_SHORT).show()
+                            } else {
+                                DuckStationNative.nativeResume()
+                                Toast.makeText(this, "再開しました", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        5 -> {
                             virtualPadVisible = !virtualPadVisible
                             prefs.virtualControllerEnabled = virtualPadVisible
                             virtualController.visibility = if (virtualPadVisible) View.VISIBLE else View.GONE
                         }
-                        1 -> {
+                        6 -> showDpadModeDialog()
+                        7 -> showTouchScaleDialog()
+                        8 -> showOpacityDialog()
+                        9 -> {
                             DuckStationNative.nativeReset()
+                            if (isPsPaused) {
+                                isPsPaused = false
+                                duckSurfaceView?.isUserPaused = false
+                                DuckStationNative.nativeResume()
+                            }
                             Toast.makeText(this, "リセットしました", Toast.LENGTH_SHORT).show()
                         }
-                        2 -> {
+                        10 -> {
                             isExiting = true
+                            runCatching { DuckStationNative.nativeStop() }
                             finish()
                         }
                     }
@@ -859,6 +897,152 @@ class EmulatorActivity : AppCompatActivity() {
                     }.onFailure { err ->
                         Toast.makeText(this, "ロード失敗: ${err.message}", Toast.LENGTH_SHORT).show()
                     }
+                }
+            }
+            .setNegativeButton("戻る", null)
+            .show()
+    }
+
+    private fun showPsStateSlotDialog(isSave: Boolean) {
+        val fmt = SimpleDateFormat("MM/dd HH:mm", Locale.JAPAN)
+        data class PsSlotEntry(val slot: Int, val path: String?, val label: String, val thumbnail: Bitmap?)
+
+        val entries = (1..PsMenuLogic.STATE_SLOT_COUNT).map { slot ->
+            val path = DuckStationNative.nativeGetStatePath(slot)
+            val file = path?.let { File(it) }
+            if (file != null && file.isFile) {
+                val thumbData = DuckStationNative.nativeGetStateThumbnail(file.absolutePath)
+                val bitmap = if (thumbData != null && thumbData.size >= 2) {
+                    val w = thumbData[0]
+                    val h = thumbData[1]
+                    if (w > 0 && h > 0 && thumbData.size >= 2 + w * h) {
+                        Bitmap.createBitmap(thumbData, 2, w, w, h, Bitmap.Config.ARGB_8888)
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+                PsSlotEntry(
+                    slot = slot,
+                    path = file.absolutePath,
+                    label = "スロット $slot (${fmt.format(Date(file.lastModified()))})",
+                    thumbnail = bitmap,
+                )
+            } else {
+                PsSlotEntry(
+                    slot = slot,
+                    path = path,
+                    label = "スロット $slot (空き)",
+                    thumbnail = null,
+                )
+            }
+        }
+
+        val density = resources.displayMetrics.density
+        val adapter = object : ArrayAdapter<PsSlotEntry>(this, 0, entries) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val row = (convertView as? LinearLayout) ?: LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    val padH = (16 * density).toInt()
+                    val padV = (10 * density).toInt()
+                    setPadding(padH, padV, padH, padV)
+
+                    val iv = ImageView(context).apply {
+                        id = android.R.id.icon
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                    }
+                    val ivLp = LinearLayout.LayoutParams((72 * density).toInt(), (54 * density).toInt()).apply {
+                        marginEnd = (12 * density).toInt()
+                    }
+                    addView(iv, ivLp)
+
+                    val tv = TextView(context).apply {
+                        id = android.R.id.text1
+                        textSize = 16f
+                    }
+                    addView(tv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                }
+
+                val item = entries[position]
+                val iv = row.findViewById<ImageView>(android.R.id.icon)
+                val tv = row.findViewById<TextView>(android.R.id.text1)
+                tv.text = item.label
+                if (item.thumbnail != null) {
+                    iv.visibility = View.VISIBLE
+                    iv.setImageBitmap(item.thumbnail)
+                } else {
+                    iv.visibility = View.GONE
+                    iv.setImageDrawable(null)
+                }
+                return row
+            }
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle(if (isSave) "クイックセーブ" else "クイックロード")
+            .setAdapter(adapter) { _, idx ->
+                val item = entries[idx]
+                val slot = item.slot
+                val path = item.path
+                if (path.isNullOrBlank()) {
+                    Toast.makeText(this, "ステートパスを取得できませんでした", Toast.LENGTH_SHORT).show()
+                    return@setAdapter
+                }
+                if (isSave) {
+                    File(path).parentFile?.mkdirs()
+                    if (DuckStationNative.nativeSaveState(path)) {
+                        Toast.makeText(this, "スロット $slot にセーブしました", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val err = DuckStationNative.nativeGetLastError().ifBlank { "保存に失敗しました" }
+                        Toast.makeText(this, "セーブ失敗: $err", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    if (!File(path).isFile) {
+                        Toast.makeText(this, "スロット $slot にデータがありません", Toast.LENGTH_SHORT).show()
+                        return@setAdapter
+                    }
+                    if (DuckStationNative.nativeLoadState(path)) {
+                        Toast.makeText(this, "スロット $slot をロードしました", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val err = DuckStationNative.nativeGetLastError().ifBlank { "読み込みに失敗しました" }
+                        Toast.makeText(this, "ロード失敗: $err", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("戻る", null)
+            .show()
+    }
+
+    private fun showPsDiscSwapDialog(discCount: Int, currentDiscIndex: Int) {
+        if (discCount <= 1) {
+            Toast.makeText(this, "このゲームは単一ディスクです", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val m3uFallback = if (romFile.extension.equals("m3u", ignoreCase = true) && romFile.isFile) {
+            runCatching { PsMenuLogic.parseM3uDiscEntries(romFile.readText()) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val titles = (0 until discCount).map { idx ->
+            DuckStationNative.nativeGetDiscTitle(idx)?.takeIf { it.isNotBlank() }
+                ?: m3uFallback.getOrNull(idx)
+                ?: "ディスク ${idx + 1}"
+        }
+        val labels = PsMenuLogic.formatDiscListLabels(titles, currentDiscIndex).toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("ディスク交換 (現在: ディスク ${currentDiscIndex + 1}/$discCount)")
+            .setItems(labels) { _, idx ->
+                if (idx == currentDiscIndex) {
+                    Toast.makeText(this, "ディスク ${idx + 1} はすでに挿入されています", Toast.LENGTH_SHORT).show()
+                    return@setItems
+                }
+                if (DuckStationNative.nativeSwitchDisc(idx)) {
+                    Toast.makeText(this, "ディスク ${idx + 1} に交換しました", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "ディスク交換に失敗しました", Toast.LENGTH_SHORT).show()
                 }
             }
             .setNegativeButton("戻る", null)
