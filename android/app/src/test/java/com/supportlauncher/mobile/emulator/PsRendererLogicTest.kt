@@ -53,6 +53,20 @@ class PsRendererLogicTest {
     }
 
     @Test
+    fun evaluateBootFallback_preservesShaderNameAndErrorInCrashRecord() {
+        val shaderErr = "Shader failed to compile (stage=Vertex, name=batch_vs):\n0:105: L0003: Keyword 'noperspective' is reserved"
+        val fallback = PsRendererLogic.evaluateBootFallback(
+            requestedMode = PsRendererLogic.RENDERER_HARDWARE,
+            fallbackReason = "Hardware GPU renderer failed during System::BootSystem; fell back to Software renderer:\n$shaderErr",
+        )
+        assertTrue(fallback.didFallback)
+        assertEquals(PsRendererLogic.RENDERER_SOFTWARE, fallback.nextPersistedMode)
+        assertEquals("PS_RENDERER_FALLBACK", fallback.logHeader)
+        assertTrue(fallback.logDetail!!.contains("stage=Vertex, name=batch_vs"))
+        assertTrue(fallback.logDetail!!.contains("Keyword 'noperspective' is reserved"))
+    }
+
+    @Test
     fun evaluateBootFallback_doesNotFallbackWhenNoReasonOrSoftwareRequested() {
         val okHw = PsRendererLogic.evaluateBootFallback(
             requestedMode = PsRendererLogic.RENDERER_HARDWARE,

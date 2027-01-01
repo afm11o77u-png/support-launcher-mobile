@@ -49,6 +49,8 @@ void GetPendingWindowSize(u32& width, u32& height);
 namespace AndroidDuckLog {
 void SetLogFilePath(const std::string& path);
 std::string GetDiscTrackWarning();
+void ClearLastShaderError();
+std::string GetLastShaderError();
 } // namespace AndroidDuckLog
 
 namespace {
@@ -553,6 +555,7 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
   }
 
   INFO_LOG("[BootStage] nativeStart: romPath={}", path);
+  AndroidDuckLog::ClearLastShaderError();
   if (!FileSystem::FileExists(path.c_str()))
   {
     AndroidDuckHost::SetLastError(std::string("ROM file not found: ") + path);
@@ -725,7 +728,19 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
       std::lock_guard<std::mutex> lock(s_stateMutex);
       s_usingHardwareRenderer.store(false, std::memory_order_release);
       if (s_fallbackReason.empty())
-        s_fallbackReason = "Hardware GPU renderer failed during System::BootSystem; fell back to Software renderer";
+      {
+        const std::string shaderErr = AndroidDuckLog::GetLastShaderError();
+        if (!shaderErr.empty())
+        {
+          s_fallbackReason = fmt::format(
+              "Hardware GPU renderer failed during System::BootSystem; fell back to Software renderer:\n{}",
+              shaderErr);
+        }
+        else
+        {
+          s_fallbackReason = "Hardware GPU renderer failed during System::BootSystem; fell back to Software renderer";
+        }
+      }
       ERROR_LOG("[BootStage] {}", s_fallbackReason);
     }
 

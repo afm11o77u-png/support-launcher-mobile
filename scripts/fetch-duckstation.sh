@@ -231,6 +231,77 @@ with open(path, "w", encoding="utf-8", newline="\n") as f:
     f.write(src)
 PYEOF
 
+# Fix GLSL ES noperspective interpolation support (only use when GL_NV_shader_noperspective_interpolation is present)
+git -C "$DEST_DIR" checkout -- src/util/opengl_device.cpp src/util/shadergen.cpp src/core/gpu_hw.cpp
+python3 - "$DEST_DIR" <<'PYEOF'
+import os, sys
+
+dest = sys.argv[1]
+
+# 1. src/util/opengl_device.cpp
+opengl_dev_path = os.path.join(dest, "src/util/opengl_device.cpp")
+with open(opengl_dev_path, "r", encoding="utf-8") as f:
+    src = f.read().replace("\r\n", "\n")
+old = "  m_features.noperspective_interpolation = !is_gles;"
+new = "  m_features.noperspective_interpolation = !is_gles || GLAD_GL_NV_shader_noperspective_interpolation;"
+assert old in src, "noperspective_interpolation line not found in opengl_device.cpp"
+src = src.replace(old, new, 1)
+with open(opengl_dev_path, "w", encoding="utf-8", newline="\n") as f:
+    f.write(src)
+
+# 2. src/util/shadergen.cpp
+shadergen_path = os.path.join(dest, "src/util/shadergen.cpp")
+with open(shadergen_path, "r", encoding="utf-8") as f:
+    src = f.read().replace("\r\n", "\n")
+
+old_hdr = """    if (GLAD_GL_ARB_blend_func_extended)
+      ss << "#extension GL_ARB_blend_func_extended : require\\n";"""
+new_hdr = """    if (GLAD_GL_ARB_blend_func_extended)
+      ss << "#extension GL_ARB_blend_func_extended : require\\n";
+    if (GLAD_GL_NV_shader_noperspective_interpolation)
+      ss << "#extension GL_NV_shader_noperspective_interpolation : require\\n";"""
+assert old_hdr in src, "GLSLES header extension block not found in shadergen.cpp"
+src = src.replace(old_hdr, new_hdr, 1)
+
+old_vs = """  const char* qualifier =
+    GetInterpolationQualifier(m_use_glsl_interface_blocks, msaa, ssaa, true);"""
+# Guard noperspective_color in DeclareVertexEntryPoint and DeclareFragmentEntryPoint
+src = src.replace(
+    '(noperspective_color ? "noperspective " : "")',
+    '((noperspective_color && (m_shader_language != GPUShaderLanguage::GLSLES || GLAD_GL_NV_shader_noperspective_interpolation)) ? "noperspective " : "")',
+)
+with open(shadergen_path, "w", encoding="utf-8", newline="\n") as f:
+    f.write(src)
+
+# 3. src/core/gpu_hw.cpp
+gpu_hw_path = os.path.join(dest, "src/core/gpu_hw.cpp")
+with open(gpu_hw_path, "r", encoding="utf-8") as f:
+    src = f.read().replace("\r\n", "\n")
+old_gen = "m_write_mask_as_depth, ShouldDisableColorPerspective(), m_supports_dual_source_blend,"
+new_gen = "m_write_mask_as_depth, features.noperspective_interpolation && ShouldDisableColorPerspective(), m_supports_dual_source_blend,"
+assert old_gen in src, "GPU_HW_ShaderGen call not found in gpu_hw.cpp"
+src = src.replace(old_gen, new_gen, 1)
+with open(gpu_hw_path, "w", encoding="utf-8", newline="\n") as f:
+    f.write(src)
+
+# 4. src/util/opengl_pipeline.cpp - include shader stage/name in compile error logs
+opengl_pl_path = os.path.join(dest, "src/util/opengl_pipeline.cpp")
+with open(opengl_pl_path, "r", encoding="utf-8") as f:
+    src = f.read().replace("\r\n", "\n")
+old_err = """      ERROR_LOG("Shader failed to compile:\\n{}", info_log);
+      Error::SetStringFmt(error, "Shader failed to compile:\\n{}", info_log);"""
+new_err = """      const char* stage_name = (m_stage == GPUShaderStage::Vertex) ? "Vertex" :
+                               (m_stage == GPUShaderStage::Fragment) ? "Fragment" :
+                               (m_stage == GPUShaderStage::Geometry) ? "Geometry" : "Compute";
+      const char* shader_name = m_debug_name.empty() ? "unnamed" : m_debug_name.c_str();
+      ERROR_LOG("Shader failed to compile (stage={}, name={}):\\n{}", stage_name, shader_name, info_log);
+      Error::SetStringFmt(error, "Shader failed to compile (stage={}, name={}):\\n{}", stage_name, shader_name, info_log);"""
+assert old_err in src, "Shader failed to compile block not found in opengl_pipeline.cpp"
+src = src.replace(old_err, new_err, 1)
+with open(opengl_pl_path, "w", encoding="utf-8", newline="\n") as f:
+    f.write(src)
+PYEOF
+
 RES_DEST="android/app/src/main/assets/duckstation/resources"
 mkdir -p "$RES_DEST"
 cp -f "$DEST_DIR/data/resources/gamedb.yaml" "$RES_DEST/gamedb.yaml"

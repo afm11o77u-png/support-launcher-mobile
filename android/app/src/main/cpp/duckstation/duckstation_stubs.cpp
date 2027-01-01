@@ -56,6 +56,7 @@ static std::mutex s_logFileMutex;
 static std::string s_logFilePath;
 static std::string s_bootLogFilePath;
 static std::string s_discTrackWarning;
+static std::string s_lastShaderError;
 static char s_crashLogPathBuf[512] = {};
 static std::string s_lastTag;
 static std::string s_lastMessage;
@@ -272,6 +273,14 @@ void WriteLine(int prio, const char* channelName, std::string_view message)
   {
     s_discTrackWarning.assign(message.data(), message.size());
   }
+  if (prio == ANDROID_LOG_ERROR &&
+      (message.find("Shader failed to compile") != std::string_view::npos ||
+       message.find("Failed to compile pipelines") != std::string_view::npos))
+  {
+    if (!s_lastShaderError.empty())
+      s_lastShaderError.append("\n");
+    s_lastShaderError.append(message.data(), message.size());
+  }
   if (s_lastTag == tag && s_lastMessage == message)
   {
     ++s_repeatCount;
@@ -301,6 +310,18 @@ std::string GetDiscTrackWarning()
 {
   std::lock_guard<std::mutex> lock(s_logFileMutex);
   return s_discTrackWarning;
+}
+
+void ClearLastShaderError()
+{
+  std::lock_guard<std::mutex> lock(s_logFileMutex);
+  s_lastShaderError.clear();
+}
+
+std::string GetLastShaderError()
+{
+  std::lock_guard<std::mutex> lock(s_logFileMutex);
+  return s_lastShaderError;
 }
 } // namespace AndroidDuckLog
 
