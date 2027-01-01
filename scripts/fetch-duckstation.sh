@@ -232,7 +232,7 @@ with open(path, "w", encoding="utf-8", newline="\n") as f:
 PYEOF
 
 # Fix GLSL ES noperspective interpolation support (only use when GL_NV_shader_noperspective_interpolation is present)
-git -C "$DEST_DIR" checkout -- src/util/opengl_device.cpp src/util/shadergen.cpp src/core/gpu_hw.cpp
+git -C "$DEST_DIR" checkout -- src/util/opengl_device.cpp src/util/shadergen.cpp src/core/gpu_hw.cpp src/util/opengl_pipeline.cpp
 python3 - "$DEST_DIR" <<'PYEOF'
 import os, sys
 
@@ -293,9 +293,8 @@ old_err = """      ERROR_LOG("Shader failed to compile:\\n{}", info_log);
 new_err = """      const char* stage_name = (m_stage == GPUShaderStage::Vertex) ? "Vertex" :
                                (m_stage == GPUShaderStage::Fragment) ? "Fragment" :
                                (m_stage == GPUShaderStage::Geometry) ? "Geometry" : "Compute";
-      const char* shader_name = m_debug_name.empty() ? "unnamed" : m_debug_name.c_str();
-      ERROR_LOG("Shader failed to compile (stage={}, name={}):\\n{}", stage_name, shader_name, info_log);
-      Error::SetStringFmt(error, "Shader failed to compile (stage={}, name={}):\\n{}", stage_name, shader_name, info_log);"""
+      ERROR_LOG("Shader failed to compile (stage={}):\\n{}", stage_name, info_log);
+      Error::SetStringFmt(error, "Shader failed to compile (stage={}):\\n{}", stage_name, info_log);"""
 assert old_err in src, "Shader failed to compile block not found in opengl_pipeline.cpp"
 src = src.replace(old_err, new_err, 1)
 with open(opengl_pl_path, "w", encoding="utf-8", newline="\n") as f:
