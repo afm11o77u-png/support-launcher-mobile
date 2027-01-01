@@ -31,6 +31,8 @@ namespace AndroidDuckHost {
 void SetLastError(std::string msg);
 std::string GetLastError();
 void ClearCpuQueue();
+void SetPendingWindowSize(u32 width, u32 height);
+void GetPendingWindowSize(u32& width, u32& height);
 } // namespace AndroidDuckHost
 
 namespace AndroidDuckLog {
@@ -234,6 +236,17 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeSetSurface(
   {
     s_pendingWindow = ANativeWindow_fromSurface(env, surface);
   }
+  if (s_pendingWindow != nullptr)
+  {
+    const int32_t w = ANativeWindow_getWidth(s_pendingWindow);
+    const int32_t h = ANativeWindow_getHeight(s_pendingWindow);
+    AndroidDuckHost::SetPendingWindowSize(w > 0 ? static_cast<u32>(w) : 0u,
+                                          h > 0 ? static_cast<u32>(h) : 0u);
+  }
+  else
+  {
+    AndroidDuckHost::SetPendingWindowSize(0u, 0u);
+  }
   if (s_gpuDeviceRaw != nullptr)
   {
     s_gpuDeviceRaw->SetWindow(s_pendingWindow);
@@ -324,6 +337,7 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
       return;
     }
 
+    INFO_LOG("[BootStage] System::Internal::CPUThreadInitialize succeeded");
     INFO_LOG("[BootStage] Calling System::BootSystem (BIOS / Disc / Audio)");
     SystemBootParameters params(path);
     params.force_software_renderer = true;

@@ -563,7 +563,33 @@ bool PlaySoundAsync(const char*) { return false; }
 size_t GetRuntimePageSize() { return static_cast<size_t>(sysconf(_SC_PAGESIZE)); }
 } // namespace PlatformMisc
 
-std::unique_ptr<InputSource> InputSource::CreateAndroidSource() { return nullptr; }
+namespace {
+// Android gamepad and virtual-pad inputs are delivered from Kotlin via JNI
+// (DuckStationNative.nativeSetKeyState -> Controller::SetBindState), so DuckStation's
+// InputSource polling layer is unused. Provide a valid no-op InputSource so
+// InputManager::ReloadSources() never dereferences a null factory result.
+class AndroidNullInputSource final : public InputSource
+{
+public:
+  bool Initialize(SettingsInterface&, std::unique_lock<std::mutex>&) override { return true; }
+  void UpdateSettings(SettingsInterface&, std::unique_lock<std::mutex>&) override {}
+  bool ReloadDevices() override { return false; }
+  void Shutdown() override {}
+  void PollEvents() override {}
+  std::optional<InputBindingKey> ParseKeyString(std::string_view, std::string_view) override { return std::nullopt; }
+  TinyString ConvertKeyToString(InputBindingKey) override { return {}; }
+  TinyString ConvertKeyToIcon(InputBindingKey) override { return {}; }
+  std::vector<std::pair<std::string, std::string>> EnumerateDevices() override { return {}; }
+  std::vector<InputBindingKey> EnumerateMotors() override { return {}; }
+  bool GetGenericBindingMapping(std::string_view, GenericInputBindingMapping*) override { return false; }
+  void UpdateMotorState(InputBindingKey, float) override {}
+};
+} // namespace
+
+std::unique_ptr<InputSource> InputSource::CreateAndroidSource()
+{
+  return std::make_unique<AndroidNullInputSource>();
+}
 
 std::unique_ptr<HTTPDownloader> HTTPDownloader::Create(std::string) { return nullptr; }
 void HTTPDownloader::CreateRequest(std::string, Request::Callback, ProgressCallback*) {}

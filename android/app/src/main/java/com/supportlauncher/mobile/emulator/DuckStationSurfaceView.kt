@@ -11,11 +11,16 @@ import kotlin.math.roundToInt
 class DuckStationSurfaceView(context: Context) : SurfaceView(context), SurfaceHolder.Callback, DefaultLifecycleObserver {
 
     private var hasRomLoaded = false
+    private var onSurfaceReadyCallback: (() -> Unit)? = null
 
     init {
         setZOrderMediaOverlay(true)
         holder.setFormat(PixelFormat.RGBA_8888)
         holder.addCallback(this)
+    }
+
+    fun setOnSurfaceReadyListener(listener: () -> Unit) {
+        onSurfaceReadyCallback = listener
     }
 
     fun markRomLoaded() {
@@ -47,6 +52,11 @@ class DuckStationSurfaceView(context: Context) : SurfaceView(context), SurfaceHo
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         DuckStationNative.nativeSetSurface(holder.surface)
+        if (width > 0 && height > 0 && holder.surface.isValid) {
+            val callback = onSurfaceReadyCallback
+            onSurfaceReadyCallback = null
+            callback?.invoke()
+        }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {

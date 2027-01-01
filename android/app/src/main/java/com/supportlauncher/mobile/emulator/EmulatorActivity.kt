@@ -400,6 +400,27 @@ class EmulatorActivity : AppCompatActivity() {
             val surfaceView = DuckStationSurfaceView(this)
             duckSurfaceView = surfaceView
             lifecycle.addObserver(surfaceView)
+            surfaceView.setOnSurfaceReadyListener {
+                if (isFinishing || isDestroyed) return@setOnSurfaceReadyListener
+                runCatching {
+                    check(DuckStationNative.nativeStart(romFile.absolutePath)) {
+                        DuckStationNative.nativeGetLastError().ifBlank { "PS ゲームの起動に失敗しました" }
+                    }
+                    surfaceView.markRomLoaded()
+                    fpsHandler.removeCallbacks(fpsUpdateRunnable)
+                    fpsHandler.post(fpsUpdateRunnable)
+                }.onFailure { err ->
+                    val rawMsg = err.message ?: "不明なエラーが発生しました"
+                    PsCrashLogger.appendSessionError(filesDir, session, "PS_BOOT_ERROR", rawMsg)
+                    val friendlyMsg = formatDuckStationBootError(rawMsg)
+                    AlertDialog.Builder(this)
+                        .setTitle("PS を起動できませんでした")
+                        .setMessage(friendlyMsg)
+                        .setCancelable(false)
+                        .setPositiveButton("閉じる") { _, _ -> finish() }
+                        .show()
+                }
+            }
             retroHost.addView(
                 surfaceView,
                 FrameLayout.LayoutParams(
@@ -408,13 +429,6 @@ class EmulatorActivity : AppCompatActivity() {
                     Gravity.CENTER,
                 ),
             )
-
-            check(DuckStationNative.nativeStart(romFile.absolutePath)) {
-                DuckStationNative.nativeGetLastError().ifBlank { "PS ゲームの起動に失敗しました" }
-            }
-            surfaceView.markRomLoaded()
-            fpsHandler.removeCallbacks(fpsUpdateRunnable)
-            fpsHandler.post(fpsUpdateRunnable)
         }.onFailure { err ->
             val rawMsg = err.message ?: "不明なエラーが発生しました"
             PsCrashLogger.appendSessionError(filesDir, session, "PS_BOOT_ERROR", rawMsg)

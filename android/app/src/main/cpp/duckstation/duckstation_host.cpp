@@ -24,6 +24,7 @@
 #include "common/string_util.h"
 
 #include <android/log.h>
+#include <atomic>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -45,6 +46,20 @@ static std::mutex s_cpuQueueMutex;
 static std::deque<std::function<void()>> s_cpuQueue;
 static std::mutex s_errorMutex;
 static std::string s_lastError;
+static std::atomic<u32> s_pendingWindowWidth{0};
+static std::atomic<u32> s_pendingWindowHeight{0};
+
+void SetPendingWindowSize(u32 width, u32 height)
+{
+  s_pendingWindowWidth.store(width, std::memory_order_release);
+  s_pendingWindowHeight.store(height, std::memory_order_release);
+}
+
+void GetPendingWindowSize(u32& width, u32& height)
+{
+  width = s_pendingWindowWidth.load(std::memory_order_acquire);
+  height = s_pendingWindowHeight.load(std::memory_order_acquire);
+}
 
 void SetLastError(std::string msg)
 {
@@ -268,6 +283,14 @@ std::optional<WindowInfo> Host::AcquireRenderWindow(bool recreate_window)
   (void)recreate_window;
   WindowInfo wi;
   wi.SetSurfaceless();
+  u32 w = 0;
+  u32 h = 0;
+  AndroidDuckHost::GetPendingWindowSize(w, h);
+  if (w > 0 && h > 0)
+  {
+    wi.surface_width = w;
+    wi.surface_height = h;
+  }
   return wi;
 }
 
