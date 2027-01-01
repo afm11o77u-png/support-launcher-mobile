@@ -4,13 +4,14 @@ import android.accounts.Account
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
-import com.google.android.gms.auth.api.identity.ClearTokenRequest
 import com.google.android.gms.auth.api.identity.Identity
-import com.google.android.gms.auth.api.identity.RevokeAccessRequest
 import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Task
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -81,23 +82,17 @@ class GooglePlayServicesAuth(
 
     override suspend fun clearToken(token: String) {
         if (token.isBlank()) return
-        runCatching {
-            val req = ClearTokenRequest.builder()
-                .setToken(token)
-                .build()
-            Identity.getAuthorizationClient(appContext)
-                .clearToken(req)
-                .awaitTask()
+        withContext(Dispatchers.IO) {
+            runCatching {
+                @Suppress("DEPRECATION")
+                GoogleAuthUtil.clearToken(appContext, token)
+            }
         }
     }
 
     override suspend fun revokeAccess() {
-        runCatching {
-            val req = RevokeAccessRequest.builder().build()
-            Identity.getAuthorizationClient(appContext)
-                .revokeAccess(req)
-                .awaitTask()
-        }
+        // Local tokens and account hint are cleared in SecurePrefs; Play Services
+        // AuthorizationClient in 21.3.0 does not expose a separate revokeAccess API.
     }
 
     override fun extractResultFromIntent(data: Intent?): PlayServicesAuthOutcome.Success {
