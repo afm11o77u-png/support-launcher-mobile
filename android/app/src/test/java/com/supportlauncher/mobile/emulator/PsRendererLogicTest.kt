@@ -112,4 +112,37 @@ class PsRendererLogicTest {
         assertEquals("自動（4:3）", PsRendererLogic.aspectRatioLabel(PsRendererLogic.ASPECT_RATIO_AUTO))
         assertEquals("画面に合わせて伸ばす", PsRendererLogic.aspectRatioLabel(PsRendererLogic.ASPECT_RATIO_STRETCH))
     }
+
+    @Test
+    fun calculateDisplayRect_landscapeCenters43And169AndFillsStretch() {
+        val rect43 = PsRendererLogic.calculateDisplayRect(2712, 1220, PsRendererLogic.ASPECT_RATIO_AUTO)
+        assertEquals(PsRendererLogic.DisplayRect(x = 542, y = 0, width = 1627, height = 1220), rect43)
+
+        val rect169 = PsRendererLogic.calculateDisplayRect(2712, 1220, PsRendererLogic.ASPECT_RATIO_16_9)
+        assertEquals(PsRendererLogic.DisplayRect(x = 271, y = 0, width = 2169, height = 1220), rect169)
+
+        val rectStretch = PsRendererLogic.calculateDisplayRect(2712, 1220, PsRendererLogic.ASPECT_RATIO_STRETCH)
+        assertEquals(PsRendererLogic.DisplayRect(x = 0, y = 0, width = 2712, height = 1220), rectStretch)
+    }
+
+    @Test
+    fun calculateDisplayRect_portraitCenters43And169AndFillsStretch() {
+        val rect43 = PsRendererLogic.calculateDisplayRect(1220, 1300, PsRendererLogic.ASPECT_RATIO_AUTO)
+        assertEquals(PsRendererLogic.DisplayRect(x = 0, y = 192, width = 1220, height = 915), rect43)
+
+        val rect169 = PsRendererLogic.calculateDisplayRect(1220, 1300, PsRendererLogic.ASPECT_RATIO_16_9)
+        assertEquals(PsRendererLogic.DisplayRect(x = 0, y = 307, width = 1220, height = 686), rect169)
+
+        val rectStretch = PsRendererLogic.calculateDisplayRect(1220, 1300, PsRendererLogic.ASPECT_RATIO_STRETCH)
+        assertEquals(PsRendererLogic.DisplayRect(x = 0, y = 0, width = 1220, height = 1300), rectStretch)
+    }
+
+    @Test
+    fun calculateDisplayRect_returnsEmptyForNonPositiveDimensions() {
+        val zero = PsRendererLogic.calculateDisplayRect(0, 1080, PsRendererLogic.ASPECT_RATIO_AUTO)
+        assertEquals(PsRendererLogic.DisplayRect(0, 0, 0, 0), zero)
+
+        val neg = PsRendererLogic.calculateDisplayRect(1920, -10, PsRendererLogic.ASPECT_RATIO_16_9)
+        assertEquals(PsRendererLogic.DisplayRect(0, 0, 0, 0), neg)
+    }
 }

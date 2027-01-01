@@ -104,6 +104,7 @@ void ApplyQualitySettingsToInterface(
     si.SetBoolValue("GPU", "TrueColor", trueColorEnabled);
     si.SetBoolValue("GPU", "WidescreenHack", widescreenHackEnabled);
     si.SetStringValue("Display", "AspectRatio", NormalizeAspectRatioName(aspectRatio).c_str());
+    si.SetStringValue("Display", "Alignment", "Center");
   }
   else
   {
@@ -113,6 +114,42 @@ void ApplyQualitySettingsToInterface(
     si.SetBoolValue("GPU", "TrueColor", false);
     si.SetBoolValue("GPU", "WidescreenHack", false);
     si.SetStringValue("Display", "AspectRatio", Settings::GetDisplayAspectRatioName(DisplayAspectRatio::Auto));
+    si.SetStringValue("Display", "Alignment", "Center");
+  }
+}
+
+void LogDisplayGeometry(const char* stage, u32 surfaceW, u32 surfaceH)
+{
+  const u32 winW = g_gpu_device ? g_gpu_device->GetWindowWidth() : 0u;
+  const u32 winH = g_gpu_device ? g_gpu_device->GetWindowHeight() : 0u;
+  int32_t nw = 0;
+  int32_t nh = 0;
+  if (ANativeWindow* pending = AndroidDuckHost::GetPendingWindow())
+  {
+    nw = ANativeWindow_getWidth(pending);
+    nh = ANativeWindow_getHeight(pending);
+  }
+  if (g_gpu && g_gpu_device && winW > 0 && winH > 0)
+  {
+    GSVector4i displayRect(0, 0, 0, 0);
+    GSVector4i drawRect(0, 0, 0, 0);
+    g_gpu->CalculateDrawRect(
+        static_cast<s32>(winW),
+        static_cast<s32>(winH),
+        !g_settings.debugging.show_vram,
+        true,
+        &displayRect,
+        &drawRect);
+    INFO_LOG("[DisplayRect] {}: surface={}x{} nativeWindow={}x{} duckWindow={}x{} displayRect=({},{},{},{}) drawRect=({},{},{},{}) resScale={}x",
+             stage, surfaceW, surfaceH, nw, nh, winW, winH,
+             displayRect.left, displayRect.top, displayRect.width(), displayRect.height(),
+             drawRect.left, drawRect.top, drawRect.width(), drawRect.height(),
+             g_settings.gpu_resolution_scale);
+  }
+  else
+  {
+    INFO_LOG("[DisplayRect] {}: surface={}x{} nativeWindow={}x{} duckWindow={}x{} (gpu={})",
+             stage, surfaceW, surfaceH, nw, nh, winW, winH, g_gpu ? "ready" : "null");
   }
 }
 
@@ -371,6 +408,17 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeUpdateQualitySe
         reqWidescreen,
         reqAspectRatio);
     System::ApplySettings(false);
+    u32 pw = 0;
+    u32 ph = 0;
+    AndroidDuckHost::GetPendingWindowSize(pw, ph);
+    if (g_gpu_device && pw > 0 && ph > 0 &&
+        (g_gpu_device->GetWindowWidth() != pw || g_gpu_device->GetWindowHeight() != ph))
+    {
+      Host::ResizeDisplayWindow(static_cast<s32>(pw), static_cast<s32>(ph), 1.0f);
+    }
+    if (System::IsValid() && System::IsPaused())
+      System::InvalidateDisplay();
+    LogDisplayGeometry("updateQualitySettings", pw, ph);
     applied = true;
   });
   return applied ? JNI_TRUE : JNI_FALSE;
@@ -380,14 +428,17 @@ JNIEXPORT void JNICALL
 Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeSetSurface(
     JNIEnv* env,
     jobject /* thiz */,
-    jobject surface)
+    jobject surface,
+    jint width,
+    jint height)
 {
   ANativeWindow* oldWindow = nullptr;
   ANativeWindow* newWindow = nullptr;
-  u32 w = 0;
-  u32 h = 0;
+  u32 w = (width > 0) ? static_cast<u32>(width) : 0u;
+  u32 h = (height > 0) ? static_cast<u32>(height) : 0u;
   bool isHwRunning = false;
   bool isSameHwWindow = false;
+  bool isSwRunning = false;
 
   if (surface != nullptr)
   {
@@ -396,8 +447,10 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeSetSurface(
     {
       const int32_t nw = ANativeWindow_getWidth(newWindow);
       const int32_t nh = ANativeWindow_getHeight(newWindow);
-      w = (nw > 0) ? static_cast<u32>(nw) : 0u;
-      h = (nh > 0) ? static_cast<u32>(nh) : 0u;
+      if (w == 0 && nw > 0)
+        w = static_cast<u32>(nw);
+      if (h == 0 && nh > 0)
+        h = static_cast<u32>(nh);
     }
   }
 
@@ -411,9 +464,11 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeSetSurface(
     if (s_gpuDeviceRaw != nullptr)
     {
       s_gpuDeviceRaw->SetWindow(newWindow);
+      if (w > 0 && h > 0)
+        s_gpuDeviceRaw->ResizeWindow(static_cast<s32>(w), static_cast<s32>(h), 1.0f);
+      isSwRunning = true;
     }
-    else if (s_running.load(std::memory_order_acquire) &&
-             s_usingHardwareRenderer.load(std::memory_order_acquire))
+    else if (s_usingHardwareRenderer.load(std::memory_order_acquire))
     {
       isHwRunning = true;
       isSameHwWindow = (newWindow != nullptr && newWindow == s_activeHardwareWindow);
@@ -422,6 +477,11 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeSetSurface(
       else
         s_activeHardwareWindow = nullptr;
     }
+  }
+
+  if (isSwRunning)
+  {
+    INFO_LOG("[DisplayRect] surfaceChanged(software): surface={}x{}", w, h);
   }
 
   if (isHwRunning)
@@ -439,16 +499,36 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeSetSurface(
         if (!g_gpu_device)
           return;
         if (g_gpu_device->HasSurface())
-          Host::ResizeDisplayWindow(static_cast<s32>(w), static_cast<s32>(h), 1.0f);
+        {
+          if (w > 0 && h > 0)
+            Host::ResizeDisplayWindow(static_cast<s32>(w), static_cast<s32>(h), 1.0f);
+          if (g_gpu && System::IsValid())
+            System::InvalidateDisplay();
+        }
         else
+        {
           Host::UpdateDisplayWindow();
+          if (w > 0 && h > 0 &&
+              (g_gpu_device->GetWindowWidth() != w || g_gpu_device->GetWindowHeight() != h))
+          {
+            Host::ResizeDisplayWindow(static_cast<s32>(w), static_cast<s32>(h), 1.0f);
+          }
+        }
+        LogDisplayGeometry("surfaceChanged(sameWindow)", w, h);
       });
     }
     else
     {
-      Host::RunOnCPUThread([]() {
-        if (g_gpu_device)
-          Host::UpdateDisplayWindow();
+      Host::RunOnCPUThread([w, h]() {
+        if (!g_gpu_device)
+          return;
+        Host::UpdateDisplayWindow();
+        if (w > 0 && h > 0 &&
+            (g_gpu_device->GetWindowWidth() != w || g_gpu_device->GetWindowHeight() != h))
+        {
+          Host::ResizeDisplayWindow(static_cast<s32>(w), static_cast<s32>(h), 1.0f);
+        }
+        LogDisplayGeometry("surfaceChanged(newWindow)", w, h);
       });
     }
   }
@@ -654,6 +734,17 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
              Settings::GetCPUFastmemModeName(g_settings.cpu_fastmem_mode),
              (g_gpu && g_gpu->IsHardwareRenderer()) ? "Hardware(OpenGLES3)" : "Software",
              g_settings.gpu_resolution_scale);
+    {
+      u32 pw = 0;
+      u32 ph = 0;
+      AndroidDuckHost::GetPendingWindowSize(pw, ph);
+      if (g_gpu_device && pw > 0 && ph > 0 &&
+          (g_gpu_device->GetWindowWidth() != pw || g_gpu_device->GetWindowHeight() != ph))
+      {
+        Host::ResizeDisplayWindow(static_cast<s32>(pw), static_cast<s32>(ph), 1.0f);
+      }
+      LogDisplayGeometry("boot", pw, ph);
+    }
     s_running.store(true, std::memory_order_release);
     {
       std::lock_guard<std::mutex> bl(bootMutex);

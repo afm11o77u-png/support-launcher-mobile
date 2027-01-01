@@ -43,7 +43,7 @@ object DuckStationNative {
         aspectRatio: String,
     ): Boolean
 
-    external fun nativeSetSurface(surface: Surface?)
+    external fun nativeSetSurface(surface: Surface?, width: Int, height: Int)
     external fun nativeStart(romPath: String): Boolean
     external fun nativeStop()
     external fun nativeReset()

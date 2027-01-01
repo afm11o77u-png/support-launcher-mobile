@@ -1,6 +1,7 @@
 package com.supportlauncher.mobile.emulator
 
 import java.util.Locale
+import kotlin.math.roundToInt
 
 object PsRendererLogic {
     const val RENDERER_HARDWARE = "hardware"
@@ -133,6 +134,40 @@ object PsRendererLogic {
             logHeader = null,
             logDetail = null,
         )
+    }
+
+    data class DisplayRect(
+        val x: Int,
+        val y: Int,
+        val width: Int,
+        val height: Int,
+    )
+
+    fun calculateDisplayRect(
+        containerWidth: Int,
+        containerHeight: Int,
+        aspectRatio: String?,
+    ): DisplayRect {
+        if (containerWidth <= 0 || containerHeight <= 0) {
+            return DisplayRect(0, 0, 0, 0)
+        }
+        val normalized = normalizeAspectRatio(aspectRatio)
+        if (normalized == ASPECT_RATIO_STRETCH) {
+            return DisplayRect(0, 0, containerWidth, containerHeight)
+        }
+        val targetAspect = when (normalized) {
+            ASPECT_RATIO_16_9 -> 16f / 9f
+            else -> 4f / 3f
+        }
+        val containerAspect = containerWidth.toFloat() / containerHeight.toFloat()
+        val (rectW, rectH) = if (containerAspect > targetAspect) {
+            (containerHeight * targetAspect).roundToInt().coerceIn(1, containerWidth) to containerHeight
+        } else {
+            containerWidth to (containerWidth / targetAspect).roundToInt().coerceIn(1, containerHeight)
+        }
+        val x = (containerWidth - rectW) / 2
+        val y = (containerHeight - rectH) / 2
+        return DisplayRect(x, y, rectW, rectH)
     }
 
     fun formatFpsAndSpeedOverlay(fps: Float, speedPercent: Float): String {

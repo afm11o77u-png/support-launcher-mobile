@@ -349,10 +349,12 @@ std::optional<WindowInfo> Host::AcquireRenderWindow(bool recreate_window)
     const int32_t nh = ANativeWindow_getHeight(win);
     wi.type = WindowInfo::Type::Android;
     wi.window_handle = win;
-    wi.surface_width = (nw > 0) ? static_cast<u32>(nw) : w;
-    wi.surface_height = (nh > 0) ? static_cast<u32>(nh) : h;
+    wi.surface_width = (w > 0) ? w : ((nw > 0) ? static_cast<u32>(nw) : 0u);
+    wi.surface_height = (h > 0) ? h : ((nh > 0) ? static_cast<u32>(nh) : 0u);
     wi.surface_format = GPUTexture::Format::RGBA8;
     wi.surface_scale = 1.0f;
+    INFO_LOG("[DisplayRect] AcquireRenderWindow: pending={}x{} nativeWindow={}x{} -> windowInfo={}x{}",
+             w, h, nw, nh, wi.surface_width, wi.surface_height);
   }
   else
   {

@@ -441,7 +441,9 @@ class EmulatorActivity : AppCompatActivity() {
                 DuckStationNative.nativeGetLastError().ifBlank { "DuckStation の初期化に失敗しました" }
             }
 
-            val surfaceView = DuckStationSurfaceView(this)
+            val surfaceView = DuckStationSurfaceView(this).apply {
+                setAspectRatio(psAspectRatio)
+            }
             duckSurfaceView = surfaceView
             lifecycle.addObserver(surfaceView)
             surfaceView.setOnSurfaceReadyListener {
@@ -1067,6 +1069,7 @@ class EmulatorActivity : AppCompatActivity() {
         prefs.psTrueColorEnabled = psTrueColorEnabled
         prefs.psWidescreenHackEnabled = psWidescreenHackEnabled
         prefs.psAspectRatio = psAspectRatio
+        duckSurfaceView?.setAspectRatio(psAspectRatio)
 
         val applied = DuckStationNative.nativeUpdateQualitySettings(
             psResolutionScale,

@@ -2,11 +2,11 @@ package com.supportlauncher.mobile.emulator
 
 import android.content.Context
 import android.graphics.PixelFormat
+import android.util.Log
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
-import kotlin.math.roundToInt
 
 class DuckStationSurfaceView(context: Context) : SurfaceView(context), SurfaceHolder.Callback, DefaultLifecycleObserver {
 
@@ -14,11 +14,20 @@ class DuckStationSurfaceView(context: Context) : SurfaceView(context), SurfaceHo
     @Volatile
     var isUserPaused = false
     private var onSurfaceReadyCallback: (() -> Unit)? = null
+    private var aspectRatio: String = PsRendererLogic.DEFAULT_ASPECT_RATIO
 
     init {
         setZOrderMediaOverlay(true)
         holder.setFormat(PixelFormat.RGBA_8888)
         holder.addCallback(this)
+    }
+
+    fun setAspectRatio(ratio: String) {
+        val normalized = PsRendererLogic.normalizeAspectRatio(ratio)
+        if (aspectRatio != normalized) {
+            aspectRatio = normalized
+            requestLayout()
+        }
     }
 
     fun setOnSurfaceReadyListener(listener: () -> Unit) {
@@ -37,23 +46,23 @@ class DuckStationSurfaceView(context: Context) : SurfaceView(context), SurfaceHo
             return
         }
 
-        // Standard 4:3 PlayStation aspect ratio
-        val targetAspect = 4f / 3f
-        val viewAspect = availWidth.toFloat() / availHeight.toFloat()
-        val (measuredW, measuredH) = if (viewAspect > targetAspect) {
-            (availHeight * targetAspect).roundToInt() to availHeight
-        } else {
-            availWidth to (availWidth / targetAspect).roundToInt()
-        }
-        setMeasuredDimension(measuredW, measuredH)
+        val rect = PsRendererLogic.calculateDisplayRect(availWidth, availHeight, aspectRatio)
+        setMeasuredDimension(rect.width, rect.height)
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        DuckStationNative.nativeSetSurface(holder.surface)
+        val frame = holder.surfaceFrame
+        Log.i(TAG, "surfaceCreated: frame=${frame.width()}x${frame.height()} aspect=$aspectRatio")
+        DuckStationNative.nativeSetSurface(holder.surface, frame.width(), frame.height())
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        DuckStationNative.nativeSetSurface(holder.surface)
+        val rect = PsRendererLogic.calculateDisplayRect(width, height, aspectRatio)
+        Log.i(
+            TAG,
+            "surfaceChanged: surface=${width}x${height} aspect=$aspectRatio displayRect=(${rect.x},${rect.y},${rect.width},${rect.height})",
+        )
+        DuckStationNative.nativeSetSurface(holder.surface, width, height)
         if (width > 0 && height > 0 && holder.surface.isValid) {
             val callback = onSurfaceReadyCallback
             onSurfaceReadyCallback = null
@@ -62,7 +71,8 @@ class DuckStationSurfaceView(context: Context) : SurfaceView(context), SurfaceHo
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        DuckStationNative.nativeSetSurface(null)
+        Log.i(TAG, "surfaceDestroyed")
+        DuckStationNative.nativeSetSurface(null, 0, 0)
     }
 
     override fun onPause(owner: LifecycleOwner) {
@@ -75,5 +85,9 @@ class DuckStationSurfaceView(context: Context) : SurfaceView(context), SurfaceHo
         if (hasRomLoaded && !isUserPaused) {
             DuckStationNative.nativeResume()
         }
+    }
+
+    companion object {
+        private const val TAG = "DuckStationSurface"
     }
 }
