@@ -9,8 +9,10 @@
 #include <unistd.h>
 #include "core/achievements.h"
 #include "core/fullscreen_ui.h"
+#include "core/gdb_server.h"
 #include "core/gpu.h"
 #include "core/imgui_overlays.h"
+#include "core/pine_server.h"
 #include "util/http_downloader.h"
 #include "util/image.h"
 #include "util/imgui_fullscreen.h"
@@ -175,7 +177,22 @@ void OnSystemPaused(bool) {}
 void DisableHardcoreMode() {}
 void ConfirmHardcoreModeDisableAsync(const char*, std::function<void(bool)> callback) { if (callback) callback(true); }
 bool ConfirmHardcoreModeDisable(const char*) { return true; }
+void GameChanged(const std::string&, CDImage*) {}
+bool IsUsingRAIntegration() { return false; }
+u32 GetGameID() { return 0; }
 } // namespace Achievements
+
+namespace GDBServer {
+bool Initialize(u16) { return false; }
+void Shutdown() {}
+void OnSystemPaused() {}
+void OnSystemResumed() {}
+} // namespace GDBServer
+
+namespace PINEServer {
+bool Initialize(u16) { return false; }
+void Shutdown() {}
+} // namespace PINEServer
 
 std::unique_ptr<MediaCapture> MediaCapture::Create(MediaCaptureBackend, Error* error)
 {
