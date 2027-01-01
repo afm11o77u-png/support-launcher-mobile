@@ -22,6 +22,8 @@ object DuckStationNative {
         biosDir: String,
         savesDir: String,
         resourcesDir: String,
+        logFilePath: String,
+        fastCpuEnabled: Boolean,
     ): Boolean
 
     external fun nativeSetSurface(surface: Surface?)

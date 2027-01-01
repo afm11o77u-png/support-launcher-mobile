@@ -105,6 +105,7 @@ private:
   float _srcRect[4] = {0.0f, 0.0f, 1.0f, 1.0f};
   bool _hasSrcRect = false;
   bool _inPresent = false;
+  bool _firstFrameLogged = false;
 
   std::vector<u8> _uniformStaging;
   std::vector<u8> _vertexStaging;

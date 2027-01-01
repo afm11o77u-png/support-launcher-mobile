@@ -167,6 +167,12 @@ class EmulatorPrefs(context: Context) {
             prefs.edit().putInt(KEY_SFC_RUN_AHEAD_FRAMES, normalizeSfcRunAheadFrames(value)).commit()
         }
 
+    var psFastCpuEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PS_FAST_CPU_ENABLED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_PS_FAST_CPU_ENABLED, value).commit()
+        }
+
     private fun readRuntimeString(key: String, default: String): String {
         if (runtimePrefs.contains(key)) {
             return runtimePrefs.getString(key, default) ?: default
@@ -202,6 +208,7 @@ class EmulatorPrefs(context: Context) {
         private const val KEY_FC_EMULATOR_ENGINE = "fc_emulator_engine"
         private const val KEY_MESEN_SHOW_FPS = "mesen_show_fps"
         private const val KEY_SFC_RUN_AHEAD_FRAMES = "sfc_run_ahead_frames"
+        private const val KEY_PS_FAST_CPU_ENABLED = "ps_fast_cpu_enabled"
         private const val MAX_RECENT_ENTRIES = 60
 
         const val RUN_AHEAD_OFF = 0

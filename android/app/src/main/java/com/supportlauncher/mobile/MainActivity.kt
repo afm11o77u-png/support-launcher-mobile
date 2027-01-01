@@ -6,6 +6,8 @@ import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -66,6 +68,7 @@ import com.supportlauncher.mobile.emulator.EmulatorPrefs
 import com.supportlauncher.mobile.emulator.PackInstallProgress
 import com.supportlauncher.mobile.emulator.NasConfig
 import com.supportlauncher.mobile.emulator.PsBiosManager
+import com.supportlauncher.mobile.emulator.PsCrashLogger
 import com.supportlauncher.mobile.emulator.PsNasCatalog
 import com.supportlauncher.mobile.emulator.PsNasDownloader
 import com.supportlauncher.mobile.emulator.RomLibraryManager
@@ -113,10 +116,15 @@ class MainActivity : AppCompatActivity() {
     private var romPackInstallJob: Job? = null
     private var nasPsDownloadJob: Job? = null
     private var nasFieldsInitialized: Boolean = false
+    private var lastLaunchedConsole: EmulatorConsole? = null
 
     private val emulatorLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
+        val launchedConsole = lastLaunchedConsole
+        lastLaunchedConsole = null
+        val hasNewEmulatorCrash = PsCrashLogger.collectExitReasons(this, filesDir)
+
         val data = result.data
         if (data != null && data.hasExtra(EmulatorActivity.EXTRA_RESULT_SFC_RUN_AHEAD_FRAMES)) {
             val updated = EmulatorPrefs.normalizeSfcRunAheadFrames(
@@ -125,8 +133,21 @@ class MainActivity : AppCompatActivity() {
             if (emulatorPrefs.sfcRunAheadFrames != updated) {
                 emulatorPrefs.sfcRunAheadFrames = updated
             }
-            refreshSettingsUi()
         }
+
+        if (launchedConsole == EmulatorConsole.PS && (result.resultCode != RESULT_OK || hasNewEmulatorCrash)) {
+            binding.bottomNav.selectedItemId = R.id.nav_games
+            AlertDialog.Builder(this)
+                .setTitle("PS エミュレーター")
+                .setMessage("PS が異常終了しました。設定のクラッシュ記録を確認してください")
+                .setPositiveButton("OK", null)
+                .setNeutralButton("設定を開く") { _, _ ->
+                    binding.bottomNav.selectedItemId = R.id.nav_settings
+                }
+                .show()
+        }
+
+        refreshSettingsUi()
         pushGamesStateToWebView()
     }
 
@@ -217,6 +238,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PsCrashLogger.installUncaughtExceptionHandler(applicationContext)
+        PsCrashLogger.collectExitReasons(this, filesDir)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
@@ -730,6 +753,23 @@ class MainActivity : AppCompatActivity() {
             psBiosPickerLauncher.launch(arrayOf("*/*"))
         }
 
+        binding.switchPsFastCpu.setOnCheckedChangeListener { _, isChecked ->
+            if (emulatorPrefs.psFastCpuEnabled != isChecked) {
+                emulatorPrefs.psFastCpuEnabled = isChecked
+            }
+        }
+
+        binding.btnCopyPsCrashLog.setOnClickListener {
+            val fullLog = PsCrashLogger.readFullLog(filesDir)
+            if (fullLog.isBlank()) {
+                Toast.makeText(this, "コピーできるクラッシュ記録がありません", Toast.LENGTH_SHORT).show()
+            } else {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("PS Crash Log", fullLog))
+                Toast.makeText(this, "PS のクラッシュ記録をコピーしました", Toast.LENGTH_SHORT).show()
+            }
+        }
+
         binding.btnTestNasConnection.setOnClickListener {
             testNasConnectionFromUi()
         }
@@ -1207,6 +1247,11 @@ class MainActivity : AppCompatActivity() {
             binding.rgSfcRunAhead.check(targetRunAheadId)
         }
         binding.tvPsBiosStatus.text = PsBiosManager.formatBiosStatus(filesDir)
+        val psFastCpu = emulatorPrefs.psFastCpuEnabled
+        if (binding.switchPsFastCpu.isChecked != psFastCpu) {
+            binding.switchPsFastCpu.isChecked = psFastCpu
+        }
+        binding.tvPsCrashLog.text = PsCrashLogger.readLatestSummary(filesDir)
         if (!nasFieldsInitialized) {
             binding.etNasHostPrimary.setText(prefs.nasHostPrimary)
             binding.etNasHostSecondary.setText(prefs.nasHostSecondary)
@@ -1823,6 +1868,7 @@ class MainActivity : AppCompatActivity() {
             }
             emulatorPrefs.markPlayed(console, fileName)
             runOnUiThread {
+                lastLaunchedConsole = console
                 emulatorLauncher.launch(
                     EmulatorActivity.createIntent(
                         context = this@MainActivity,
@@ -1831,6 +1877,7 @@ class MainActivity : AppCompatActivity() {
                         fcEmulatorEngine = emulatorPrefs.fcEmulatorEngine,
                         mesenShowFps = emulatorPrefs.mesenShowFps,
                         sfcRunAheadFrames = emulatorPrefs.sfcRunAheadFrames,
+                        psFastCpuEnabled = emulatorPrefs.psFastCpuEnabled,
                     ),
                 )
             }

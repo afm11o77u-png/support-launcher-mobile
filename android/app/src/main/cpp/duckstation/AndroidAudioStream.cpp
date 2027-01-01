@@ -22,12 +22,14 @@ public:
 
   bool Initialize(Error* error)
   {
+    INFO_LOG("[BootStage] Audio stream initialization started (sample_rate={})", m_sample_rate);
     BaseInitialize();
 
     AAudioStreamBuilder* builder = nullptr;
     aaudio_result_t res = AAudio_createStreamBuilder(&builder);
     if (res != AAUDIO_OK || !builder)
     {
+      ERROR_LOG("AAudio_createStreamBuilder failed: {}", AAudio_convertResultToText(res));
       Error::SetStringFmt(error, "AAudio_createStreamBuilder failed: {}", AAudio_convertResultToText(res));
       return false;
     }
@@ -45,6 +47,7 @@ public:
 
     if (res != AAUDIO_OK || !_stream)
     {
+      ERROR_LOG("AAudioStreamBuilder_openStream failed: {}", AAudio_convertResultToText(res));
       Error::SetStringFmt(error, "AAudioStreamBuilder_openStream failed: {}", AAudio_convertResultToText(res));
       _stream = nullptr;
       return false;
@@ -53,12 +56,14 @@ public:
     res = AAudioStream_requestStart(_stream);
     if (res != AAUDIO_OK)
     {
+      ERROR_LOG("AAudioStream_requestStart failed: {}", AAudio_convertResultToText(res));
       Error::SetStringFmt(error, "AAudioStream_requestStart failed: {}", AAudio_convertResultToText(res));
       AAudioStream_close(_stream);
       _stream = nullptr;
       return false;
     }
 
+    INFO_LOG("[BootStage] Audio stream started successfully (AAudio)");
     return true;
   }
 

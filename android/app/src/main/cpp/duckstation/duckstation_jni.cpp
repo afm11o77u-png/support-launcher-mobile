@@ -24,30 +24,79 @@
 #include <string>
 #include <thread>
 
+Log_SetChannel(DuckStationJNI);
+
 namespace AndroidDuckHost {
 void SetLastError(std::string msg);
 std::string GetLastError();
 void ClearCpuQueue();
 } // namespace AndroidDuckHost
 
+namespace AndroidDuckLog {
+void SetLogFilePath(const std::string& path);
+} // namespace AndroidDuckLog
+
 namespace {
 std::mutex s_stateMutex;
 std::unique_ptr<MemorySettingsInterface> s_settingsInterface;
 AndroidSoftwareGPUDevice* s_gpuDeviceRaw = nullptr; // Owned by g_gpu_device while alive
 ANativeWindow* s_pendingWindow = nullptr;
+bool s_processStarted = false;
 
 std::thread s_emuThread;
 std::atomic<bool> s_running{false};
 
+// Convert Java UTF-16 jstring to standard UTF-8 (avoiding JNI Modified UTF-8 / CESU-8 issues
+// for supplementary characters and ensuring clean UTF-8 paths for Japanese/Unicode filenames).
 std::string JStringToStd(JNIEnv* env, jstring str)
 {
   if (!str)
     return {};
-  const char* chars = env->GetStringUTFChars(str, nullptr);
+  const jsize len = env->GetStringLength(str);
+  if (len <= 0)
+    return {};
+  const jchar* chars = env->GetStringChars(str, nullptr);
   if (!chars)
     return {};
-  std::string out(chars);
-  env->ReleaseStringUTFChars(str, chars);
+
+  std::string out;
+  out.reserve(static_cast<size_t>(len) * 3);
+  for (jsize i = 0; i < len; ++i)
+  {
+    uint32_t cp = chars[i];
+    if (cp >= 0xD800 && cp <= 0xDBFF && (i + 1) < len)
+    {
+      const uint32_t low = chars[i + 1];
+      if (low >= 0xDC00 && low <= 0xDFFF)
+      {
+        cp = 0x10000 + (((cp - 0xD800) << 10) | (low - 0xDC00));
+        ++i;
+      }
+    }
+    if (cp <= 0x7F)
+    {
+      out.push_back(static_cast<char>(cp));
+    }
+    else if (cp <= 0x7FF)
+    {
+      out.push_back(static_cast<char>(0xC0 | ((cp >> 6) & 0x1F)));
+      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+    else if (cp <= 0xFFFF)
+    {
+      out.push_back(static_cast<char>(0xE0 | ((cp >> 12) & 0x0F)));
+      out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+    else
+    {
+      out.push_back(static_cast<char>(0xF0 | ((cp >> 18) & 0x07)));
+      out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+      out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+  }
+  env->ReleaseStringChars(str, chars);
   return out;
 }
 } // namespace
@@ -61,9 +110,17 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
     jstring homeDir,
     jstring biosDir,
     jstring savesDir,
-    jstring resourcesDir)
+    jstring resourcesDir,
+    jstring logFilePath,
+    jboolean fastCpuEnabled)
 {
   std::lock_guard<std::mutex> lock(s_stateMutex);
+
+  const std::string logPath = JStringToStd(env, logFilePath);
+  if (!logPath.empty())
+  {
+    AndroidDuckLog::SetLogFilePath(logPath);
+  }
 
   const std::string home = JStringToStd(env, homeDir);
   const std::string bios = JStringToStd(env, biosDir);
@@ -74,6 +131,21 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
   {
     AndroidDuckHost::SetLastError("DuckStation initialization directories are invalid.");
     return JNI_FALSE;
+  }
+
+  INFO_LOG("[BootStage] nativeInit: home={} bios={} saves={}", home, bios, saves);
+
+  if (!s_processStarted)
+  {
+    INFO_LOG("[BootStage] Calling System::Internal::ProcessStartup");
+    Error startupErr;
+    if (!System::Internal::ProcessStartup(&startupErr))
+    {
+      AndroidDuckHost::SetLastError(std::string("DuckStation process startup failed: ") + startupErr.GetDescription());
+      return JNI_FALSE;
+    }
+    s_processStarted = true;
+    INFO_LOG("[BootStage] System::Internal::ProcessStartup succeeded");
   }
 
   EmuFolders::AppRoot = home;
@@ -88,12 +160,18 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
   SettingsInterface& si = *s_settingsInterface;
   g_settings.Save(si, false);
 
+  const CPUExecutionMode cpuMode =
+    (fastCpuEnabled == JNI_TRUE) ? CPUExecutionMode::Recompiler : CPUExecutionMode::CachedInterpreter;
+  const CPUFastmemMode fastmemMode =
+    (fastCpuEnabled == JNI_TRUE) ? CPUFastmemMode::MMap : CPUFastmemMode::Disabled;
+
   // Stage 1: Software renderer, AAudio, PerGameTitle memory card matching PC DuckStation defaults.
   si.SetStringValue("GPU", "Renderer", Settings::GetRendererName(GPURenderer::Software));
   si.SetBoolValue("GPU", "DisableShaderCache", true);
   si.SetBoolValue("Display", "VSync", true);
   si.SetBoolValue("Display", "ShowOSDMessages", false);
-  si.SetStringValue("CPU", "ExecutionMode", Settings::GetCPUExecutionModeName(CPUExecutionMode::Recompiler));
+  si.SetStringValue("CPU", "ExecutionMode", Settings::GetCPUExecutionModeName(cpuMode));
+  si.SetStringValue("CPU", "FastmemMode", Settings::GetCPUFastmemModeName(fastmemMode));
 
   si.SetStringValue("Pad1", "Type", Controller::GetControllerInfo(ControllerType::DigitalController)->name);
   si.SetStringValue("Pad2", "Type", Controller::GetControllerInfo(ControllerType::None)->name);
@@ -124,7 +202,10 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
   g_settings.memory_card_types[1] = MemoryCardType::None;
   g_settings.memory_card_use_playlist_title = true;
 
-  __android_log_print(ANDROID_LOG_INFO, "DuckStation", "Initialized: bios=%s saves=%s", bios.c_str(), saves.c_str());
+  INFO_LOG("[BootStage] Initialized: cpuMode={} fastmem={} bios={} saves={}",
+           Settings::GetCPUExecutionModeName(g_settings.cpu_execution_mode),
+           Settings::GetCPUFastmemModeName(g_settings.cpu_fastmem_mode),
+           bios, saves);
   return JNI_TRUE;
 }
 
@@ -163,6 +244,13 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
     return JNI_FALSE;
   }
 
+  INFO_LOG("[BootStage] nativeStart: romPath={}", path);
+  if (!FileSystem::FileExists(path.c_str()))
+  {
+    AndroidDuckHost::SetLastError(std::string("ROM file not found: ") + path);
+    return JNI_FALSE;
+  }
+
   if (s_emuThread.joinable())
   {
     System::ShutdownSystem(false);
@@ -176,13 +264,14 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
   bool bootSuccess = false;
 
   s_emuThread = std::thread([path, &bootMutex, &bootCv, &bootDone, &bootSuccess]() {
+    INFO_LOG("[BootStage] Creating GPU device (AndroidSoftwareGPUDevice)");
     {
       std::lock_guard<std::mutex> lock(s_stateMutex);
       auto dev = std::make_unique<AndroidSoftwareGPUDevice>();
       Error devErr;
       if (!dev->Create("", "", 0, false, GPUVSyncMode::FIFO, true, false, std::nullopt, {}, &devErr))
       {
-        AndroidDuckHost::SetLastError(std::string("GPU device init failed: ") + devErr.GetDescription());
+        AndroidDuckHost::SetLastError(std::string("描画の準備に失敗しました: ") + devErr.GetDescription());
         std::lock_guard<std::mutex> bl(bootMutex);
         bootDone = true;
         bootSuccess = false;
@@ -195,15 +284,11 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
       g_gpu_device = std::move(dev);
     }
 
-    SystemBootParameters params(path);
-    params.force_software_renderer = true;
-    params.load_image_to_ram = false;
-
-    Error bootErr;
-    const bool ok = System::BootSystem(std::move(params), &bootErr);
-    if (!ok)
+    INFO_LOG("[BootStage] Calling System::Internal::CPUThreadInitialize");
+    Error threadErr;
+    if (!System::Internal::CPUThreadInitialize(&threadErr))
     {
-      AndroidDuckHost::SetLastError(std::string(bootErr.GetDescription()));
+      AndroidDuckHost::SetLastError(std::string("CPU スレッドの初期化に失敗しました: ") + threadErr.GetDescription());
       {
         std::lock_guard<std::mutex> lock(s_stateMutex);
         s_gpuDeviceRaw = nullptr;
@@ -218,6 +303,32 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
       return;
     }
 
+    INFO_LOG("[BootStage] Calling System::BootSystem (BIOS / Disc / Audio)");
+    SystemBootParameters params(path);
+    params.force_software_renderer = true;
+    params.load_image_to_ram = false;
+
+    Error bootErr;
+    const bool ok = System::BootSystem(std::move(params), &bootErr);
+    if (!ok)
+    {
+      AndroidDuckHost::SetLastError(std::string(bootErr.GetDescription()));
+      System::Internal::CPUThreadShutdown();
+      {
+        std::lock_guard<std::mutex> lock(s_stateMutex);
+        s_gpuDeviceRaw = nullptr;
+        g_gpu_device.reset();
+      }
+      {
+        std::lock_guard<std::mutex> bl(bootMutex);
+        bootDone = true;
+        bootSuccess = false;
+        bootCv.notify_one();
+      }
+      return;
+    }
+
+    INFO_LOG("[BootStage] System::BootSystem succeeded, entering System::Execute");
     s_running.store(true, std::memory_order_release);
     {
       std::lock_guard<std::mutex> bl(bootMutex);
@@ -228,7 +339,9 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeStart(
 
     System::Execute();
 
+    INFO_LOG("[BootStage] System::Execute finished, shutting down");
     s_running.store(false, std::memory_order_release);
+    System::Internal::CPUThreadShutdown();
     {
       std::lock_guard<std::mutex> lock(s_stateMutex);
       s_gpuDeviceRaw = nullptr;

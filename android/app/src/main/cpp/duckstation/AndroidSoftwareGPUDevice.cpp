@@ -1,9 +1,13 @@
 #include "AndroidSoftwareGPUDevice.h"
 
+#include "common/log.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+
+Log_SetChannel(AndroidSoftwareGPU);
 
 class AndroidSoftwareTexture final : public GPUTexture
 {
@@ -485,6 +489,12 @@ void AndroidSoftwareGPUDevice::BlitTextureLocked(const AndroidSoftwareTexture* t
   }
 
   ANativeWindow_unlockAndPost(_window);
+
+  if (!_firstFrameLogged)
+  {
+    _firstFrameLogged = true;
+    INFO_LOG("[BootStage] First frame presented ({}x{})", copyW, copyH);
+  }
 }
 
 void AndroidSoftwareGPUDevice::RecordFrameTimestamp()

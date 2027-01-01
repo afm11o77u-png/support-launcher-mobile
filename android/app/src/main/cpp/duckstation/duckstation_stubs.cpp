@@ -6,6 +6,10 @@
 #include "fmt/format.h"
 #include "imgui_freetype.h"
 #include <android/log.h>
+#include <chrono>
+#include <cstdio>
+#include <ctime>
+#include <mutex>
 #include <unistd.h>
 #include "core/achievements.h"
 #include "core/fullscreen_ui.h"
@@ -35,6 +39,73 @@ void WriteDumpForCaller() {}
 void CrashSignalHandler(int, siginfo_t*, void*) {}
 } // namespace CrashHandler
 
+namespace AndroidDuckLog {
+static std::mutex s_logFileMutex;
+static std::string s_logFilePath;
+static constexpr long MAX_NATIVE_LOG_BYTES = 256 * 1024;
+
+static const char* LevelTag(int prio)
+{
+  switch (prio)
+  {
+    case ANDROID_LOG_ERROR:
+      return "E";
+    case ANDROID_LOG_WARN:
+      return "W";
+    case ANDROID_LOG_DEBUG:
+      return "D";
+    default:
+      return "I";
+  }
+}
+
+void SetLogFilePath(const std::string& path)
+{
+  std::lock_guard<std::mutex> lock(s_logFileMutex);
+  s_logFilePath = path;
+}
+
+void WriteLine(int prio, const char* channelName, std::string_view message)
+{
+  const char* tag = (channelName && channelName[0] != '\0') ? channelName : "DuckStation";
+  __android_log_print(prio, tag, "%.*s", static_cast<int>(message.size()), message.data());
+
+  std::lock_guard<std::mutex> lock(s_logFileMutex);
+  if (s_logFilePath.empty())
+    return;
+
+  FILE* fp = std::fopen(s_logFilePath.c_str(), "ab");
+  if (!fp)
+    return;
+
+  std::fseek(fp, 0, SEEK_END);
+  const long size = std::ftell(fp);
+  if (size > MAX_NATIVE_LOG_BYTES)
+  {
+    std::fclose(fp);
+    fp = std::fopen(s_logFilePath.c_str(), "wb");
+    if (!fp)
+      return;
+    std::fprintf(fp, "... (native log rotated after exceeding %ld bytes) ...\n", MAX_NATIVE_LOG_BYTES);
+  }
+
+  const auto now = std::chrono::system_clock::now();
+  const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+  const std::time_t nowSec = static_cast<std::time_t>(nowMs / 1000);
+  const int msPart = static_cast<int>(nowMs % 1000);
+  std::tm tmBuf{};
+  localtime_r(&nowSec, &tmBuf);
+
+  std::fprintf(fp, "[%04d-%02d-%02d %02d:%02d:%02d.%03d] [%s] [%s] %.*s\n",
+               tmBuf.tm_year + 1900, tmBuf.tm_mon + 1, tmBuf.tm_mday,
+               tmBuf.tm_hour, tmBuf.tm_min, tmBuf.tm_sec, msPart,
+               LevelTag(prio), tag,
+               static_cast<int>(message.size()), message.data());
+  std::fflush(fp);
+  std::fclose(fp);
+}
+} // namespace AndroidDuckLog
+
 namespace Log {
 static LOGLEVEL s_log_level = LOGLEVEL_INFO;
 static bool s_debug_output = false;
@@ -58,8 +129,7 @@ void Write(const char* channelName, LOGLEVEL level, std::string_view message)
     return;
   const int prio = (level == LOGLEVEL_ERROR) ? ANDROID_LOG_ERROR :
                    (level == LOGLEVEL_WARNING) ? ANDROID_LOG_WARN : ANDROID_LOG_INFO;
-  __android_log_print(prio, channelName ? channelName : "DuckStation", "%.*s",
-                      static_cast<int>(message.size()), message.data());
+  AndroidDuckLog::WriteLine(prio, channelName, message);
 }
 
 void Write(const char* channelName, const char*, LOGLEVEL level, std::string_view message)

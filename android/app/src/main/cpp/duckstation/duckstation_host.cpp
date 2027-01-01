@@ -36,6 +36,10 @@ const char* g_scm_branch_str = "gpl-3.0";
 const char* g_scm_tag_str = "GPL-3.0 (aa955b8)";
 const char* g_scm_date_str = "2024-09-01";
 
+namespace AndroidDuckLog {
+void WriteLine(int prio, const char* channelName, std::string_view message);
+} // namespace AndroidDuckLog
+
 namespace AndroidDuckHost {
 static std::mutex s_cpuQueueMutex;
 static std::deque<std::function<void()>> s_cpuQueue;
@@ -46,7 +50,7 @@ void SetLastError(std::string msg)
 {
   std::lock_guard<std::mutex> lock(s_errorMutex);
   s_lastError = std::move(msg);
-  __android_log_print(ANDROID_LOG_ERROR, "DuckStation", "%s", s_lastError.c_str());
+  AndroidDuckLog::WriteLine(ANDROID_LOG_ERROR, "DuckStation", s_lastError);
 }
 
 std::string GetLastError()

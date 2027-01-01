@@ -70,6 +70,7 @@ class EmulatorActivity : AppCompatActivity() {
     private var useMesen2 = false
     private var useDuckStation = false
     private var mesenShowFps = false
+    private var psFastCpuEnabled = false
     private var sfcRunAheadFrames = EmulatorPrefs.RUN_AHEAD_OFF
     private var currentSpeed = 1
     private var virtualPadVisible = true
@@ -95,6 +96,7 @@ class EmulatorActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PsCrashLogger.installUncaughtExceptionHandler(applicationContext)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val consoleId = intent.getStringExtra(EXTRA_CONSOLE)
@@ -122,6 +124,7 @@ class EmulatorActivity : AppCompatActivity() {
         useMesen2 = console == EmulatorConsole.FC && requestedFcEngine == EmulatorPrefs.ENGINE_MESEN2
         useDuckStation = console == EmulatorConsole.PS
         mesenShowFps = intent.getBooleanExtra(EXTRA_MESEN_SHOW_FPS, prefs.mesenShowFps)
+        psFastCpuEnabled = intent.getBooleanExtra(EXTRA_PS_FAST_CPU_ENABLED, prefs.psFastCpuEnabled)
         sfcRunAheadFrames = if (console == EmulatorConsole.SFC) {
             EmulatorPrefs.normalizeSfcRunAheadFrames(
                 intent.getIntExtra(EXTRA_SFC_RUN_AHEAD_FRAMES, prefs.sfcRunAheadFrames),
@@ -356,7 +359,9 @@ class EmulatorActivity : AppCompatActivity() {
     }
 
     private fun setupDuckStationView() {
+        val logFile = PsCrashLogger.logFile(filesDir)
         if (!PsBiosManager.hasAnyBios(filesDir)) {
+            PsCrashLogger.appendEntry(filesDir, "PS_BOOT_ERROR", "BIOS が見つかりません")
             AlertDialog.Builder(this)
                 .setTitle("PS BIOS が見つかりません")
                 .setMessage("PlayStation のゲームを起動するには BIOS ファイル（例: scph5500.bin / scph5501.bin / scph1001.bin など）が必要です。\n\n設定タブの「PS エミュレーター設定」にある「PS BIOS を取り込む」から BIOS ファイルを取り込んでください。")
@@ -379,6 +384,8 @@ class EmulatorActivity : AppCompatActivity() {
                     biosDir.absolutePath,
                     savesDir.absolutePath,
                     resourcesDir.absolutePath,
+                    logFile.absolutePath,
+                    psFastCpuEnabled,
                 ),
             ) {
                 DuckStationNative.nativeGetLastError().ifBlank { "DuckStation の初期化に失敗しました" }
@@ -403,12 +410,31 @@ class EmulatorActivity : AppCompatActivity() {
             fpsHandler.removeCallbacks(fpsUpdateRunnable)
             fpsHandler.post(fpsUpdateRunnable)
         }.onFailure { err ->
+            val rawMsg = err.message ?: "不明なエラーが発生しました"
+            PsCrashLogger.appendEntry(filesDir, "PS_BOOT_ERROR", rawMsg)
+            val friendlyMsg = formatDuckStationBootError(rawMsg)
             AlertDialog.Builder(this)
-                .setTitle("DuckStation 起動エラー")
-                .setMessage(err.message ?: "不明なエラーが発生しました")
+                .setTitle("PS を起動できませんでした")
+                .setMessage(friendlyMsg)
                 .setCancelable(false)
                 .setPositiveButton("閉じる") { _, _ -> finish() }
                 .show()
+        }
+    }
+
+    private fun formatDuckStationBootError(raw: String): String {
+        val lower = raw.lowercase(Locale.US)
+        return when {
+            "bios" in lower ->
+                "BIOS の読み込みに失敗しました。設定の「PS BIOS を取り込む」から正しい PS1 BIOS を入れ直してください。\n\n詳細: $raw"
+            "cd image" in lower || "disc" in lower || "rom file not found" in lower || "failed to open" in lower ->
+                "ゲームのディスクファイルを開けませんでした（ファイルが壊れているか、m3u の参照先が不足している可能性があります）。\n\n詳細: $raw"
+            "gpu" in lower || "描画" in raw ->
+                "描画の準備に失敗しました。\n\n詳細: $raw"
+            "audio" in lower || "aaudio" in lower || "音" in raw ->
+                "音の準備に失敗しました。\n\n詳細: $raw"
+            else ->
+                "PS ゲームの起動に失敗しました。\n\n詳細: $raw"
         }
     }
 
@@ -975,6 +1001,18 @@ class EmulatorActivity : AppCompatActivity() {
             .show()
     }
 
+    override fun finish() {
+        if (::console.isInitialized && console == EmulatorConsole.SFC) {
+            setResult(
+                RESULT_OK,
+                Intent().putExtra(EXTRA_RESULT_SFC_RUN_AHEAD_FRAMES, sfcRunAheadFrames),
+            )
+        } else {
+            setResult(RESULT_OK)
+        }
+        super.finish()
+    }
+
     private fun publishRunAheadResult() {
         if (console == EmulatorConsole.SFC) {
             setResult(
@@ -1004,6 +1042,7 @@ class EmulatorActivity : AppCompatActivity() {
         private const val EXTRA_FC_EMULATOR_ENGINE = "fc_emulator_engine"
         private const val EXTRA_MESEN_SHOW_FPS = "mesen_show_fps"
         private const val EXTRA_SFC_RUN_AHEAD_FRAMES = "sfc_run_ahead_frames"
+        private const val EXTRA_PS_FAST_CPU_ENABLED = "ps_fast_cpu_enabled"
         const val EXTRA_RESULT_SFC_RUN_AHEAD_FRAMES = "result_sfc_run_ahead_frames"
         private const val PRE_LAUNCH_SYNC_TIMEOUT_MS = 6_000L
 
@@ -1014,6 +1053,7 @@ class EmulatorActivity : AppCompatActivity() {
             fcEmulatorEngine: String = EmulatorPrefs.ENGINE_FCEUMM,
             mesenShowFps: Boolean = true,
             sfcRunAheadFrames: Int = EmulatorPrefs.RUN_AHEAD_OFF,
+            psFastCpuEnabled: Boolean = false,
         ): Intent {
             return Intent(context, EmulatorActivity::class.java).apply {
                 putExtra(EXTRA_CONSOLE, console.id)
@@ -1024,6 +1064,7 @@ class EmulatorActivity : AppCompatActivity() {
                     EXTRA_SFC_RUN_AHEAD_FRAMES,
                     EmulatorPrefs.normalizeSfcRunAheadFrames(sfcRunAheadFrames),
                 )
+                putExtra(EXTRA_PS_FAST_CPU_ENABLED, psFastCpuEnabled)
             }
         }
 
