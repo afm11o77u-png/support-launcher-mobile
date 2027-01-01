@@ -207,7 +207,7 @@ Java_com_supportlauncher_mobile_emulator_DuckStationNative_nativeInit(
   const CPUFastmemMode fastmemMode =
     (fastCpuEnabled == JNI_TRUE) ? CPUFastmemMode::MMap : CPUFastmemMode::Disabled;
 
-  const GPURenderer targetRenderer = s_requestedHardwareRenderer ? GPURenderer::OpenGL : GPURenderer::Software;
+  const GPURenderer targetRenderer = s_requestedHardwareRenderer ? GPURenderer::HardwareOpenGL : GPURenderer::Software;
   si.SetStringValue("GPU", "Renderer", Settings::GetRendererName(targetRenderer));
   si.SetIntValue("GPU", "ResolutionScale", s_resolutionScale);
   si.SetBoolValue("GPU", "DisableShaderCache", true);
