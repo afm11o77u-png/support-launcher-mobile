@@ -2,6 +2,7 @@ package com.supportlauncher.mobile.emulator
 
 import android.view.KeyEvent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -205,5 +206,108 @@ class VirtualControllerLogicTest {
         assertTrue(landscape70.dpadRadius < landscape100.dpadRadius)
         assertTrue(landscape100.dpadRadius < landscape150.dpadRadius)
         assertTrue(landscape150.dpadCenterX + landscape150.dpadRadius < landscape150.rightClusterLeftEdge)
+    }
+
+    @Test
+    fun psLayout_placesShoulderButtonsAtTopWithoutOverlapsAndRespectsInsets() {
+        val density = 3f
+        // Motorola edge 60 pro-like landscape dimensions (2712x1220 px)
+        val safeInsets = VirtualControllerSafeInsets(
+            left = 108f, // e.g. 36dp camera cutout / gesture inset
+            top = 0f,
+            right = 72f, // e.g. 24dp gesture inset
+            bottom = 48f,
+            topLeftReservedBottom = 66f, // FPS overlay
+            topRightReservedBottom = 144f, // 48dp topControls (1x + menu)
+        )
+        val metrics = VirtualControllerLayoutCalculator.compute(
+            width = 2712f,
+            height = 1220f,
+            density = density,
+            console = EmulatorConsole.PS,
+            scalePercent = 100,
+            safeInsets = safeInsets,
+        )
+        assertNotNull(metrics)
+        metrics!!
+
+        // Placed below topControls and FPS overlay
+        assertTrue(metrics.psShoulderY >= safeInsets.topRightReservedBottom + 8f * density - 0.01f)
+        // Inset from curved edges and cutout/gesture areas
+        assertTrue(metrics.psLeftStartX >= safeInsets.left)
+        assertTrue(metrics.psLeftStartX >= 20f * density)
+        assertTrue(2712f - metrics.psRightEndX >= safeInsets.right)
+        assertTrue(2712f - metrics.psRightEndX >= 20f * density)
+
+        // L1/L2 on left, R2/R1 on right do not overlap each other
+        val l2Right = metrics.psLeftStartX + 2f * metrics.psShoulderW + metrics.psShoulderGap
+        val r2Left = metrics.psRightEndX - 2f * metrics.psShoulderW - metrics.psShoulderGap
+        assertTrue(l2Right < r2Left)
+
+        // Shoulder buttons stay strictly above D-pad and face button cluster
+        val shoulderBottom = metrics.psShoulderY + metrics.psShoulderH
+        val dpadTop = metrics.dpadCenterY - metrics.dpadRadius
+        val faceTop = metrics.rightCenterY - metrics.btnRadius * 2.4f
+        assertTrue(shoulderBottom < dpadTop)
+        assertTrue(shoulderBottom < faceTop)
+
+        // Also check 150% scale does not overlap D-pad or face buttons
+        val maxScaleMetrics = VirtualControllerLayoutCalculator.compute(
+            width = 2712f,
+            height = 1220f,
+            density = density,
+            console = EmulatorConsole.PS,
+            scalePercent = 150,
+            safeInsets = safeInsets,
+        )!!
+        val maxShoulderBottom = maxScaleMetrics.psShoulderY + maxScaleMetrics.psShoulderH
+        assertTrue(maxShoulderBottom < maxScaleMetrics.dpadCenterY - maxScaleMetrics.dpadRadius)
+        assertTrue(maxShoulderBottom < maxScaleMetrics.rightCenterY - maxScaleMetrics.btnRadius * 2.4f)
+    }
+
+    @Test
+    fun shoulderLatch_togglesOnTapAndReleasesOnSecondTapOrClear() {
+        val latch = VirtualShoulderLatchState()
+
+        // 1. Tap R1 -> latched ON
+        val step1 = latch.update(setOf(KeyEvent.KEYCODE_BUTTON_R1), latchEnabled = true)
+        assertEquals(setOf(KeyEvent.KEYCODE_BUTTON_R1), step1)
+        assertTrue(latch.isLatched(KeyEvent.KEYCODE_BUTTON_R1))
+
+        // 2. Lift finger -> R1 stays latched ON
+        val step2 = latch.update(emptySet(), latchEnabled = true)
+        assertEquals(setOf(KeyEvent.KEYCODE_BUTTON_R1), step2)
+        assertTrue(latch.isLatched(KeyEvent.KEYCODE_BUTTON_R1))
+
+        // 3. Tap L1 while R1 is latched -> both L1 and R1 latched
+        val step3 = latch.update(setOf(KeyEvent.KEYCODE_BUTTON_L1), latchEnabled = true)
+        assertEquals(setOf(KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_BUTTON_L1), step3)
+
+        // 4. Tap R1 again -> R1 unlatched, L1 stays latched
+        val step4 = latch.update(setOf(KeyEvent.KEYCODE_BUTTON_R1), latchEnabled = true)
+        assertEquals(setOf(KeyEvent.KEYCODE_BUTTON_L1), step4)
+        assertFalse(latch.isLatched(KeyEvent.KEYCODE_BUTTON_R1))
+
+        // 5. Hold R1 continuously -> does not re-toggle until lifted
+        val step5 = latch.update(setOf(KeyEvent.KEYCODE_BUTTON_R1), latchEnabled = true)
+        assertEquals(setOf(KeyEvent.KEYCODE_BUTTON_L1), step5)
+        assertFalse(latch.isLatched(KeyEvent.KEYCODE_BUTTON_R1))
+
+        // 6. clear() (menu / state load / reset / exit) -> releases all
+        latch.clear()
+        assertFalse(latch.isLatched(KeyEvent.KEYCODE_BUTTON_L1))
+        assertEquals(emptySet<Int>(), latch.update(emptySet(), latchEnabled = true))
+    }
+
+    @Test
+    fun shoulderLatch_whenDisabled_behavesAsMomentaryHold() {
+        val latch = VirtualShoulderLatchState()
+
+        val down = latch.update(setOf(KeyEvent.KEYCODE_BUTTON_R1), latchEnabled = false)
+        assertEquals(setOf(KeyEvent.KEYCODE_BUTTON_R1), down)
+        assertFalse(latch.isLatched(KeyEvent.KEYCODE_BUTTON_R1))
+
+        val up = latch.update(emptySet(), latchEnabled = false)
+        assertEquals(emptySet<Int>(), up)
     }
 }

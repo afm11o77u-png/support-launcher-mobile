@@ -26,6 +26,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -75,6 +76,7 @@ class EmulatorActivity : AppCompatActivity() {
     private var mesenShowFps = false
     private var psShowFps = true
     private var psFastCpuEnabled = false
+    private var psLrLatchEnabled = EmulatorPrefs.DEFAULT_PS_LR_LATCH_ENABLED
     private var psRendererMode = PsRendererLogic.RENDERER_HARDWARE
     private var psResolutionScale = PsRendererLogic.DEFAULT_RESOLUTION_SCALE
     private var psPgxpEnabled = PsRendererLogic.DEFAULT_PGXP_ENABLED
@@ -140,6 +142,7 @@ class EmulatorActivity : AppCompatActivity() {
         mesenShowFps = intent.getBooleanExtra(EXTRA_MESEN_SHOW_FPS, prefs.mesenShowFps)
         psShowFps = intent.getBooleanExtra(EXTRA_PS_SHOW_FPS, prefs.psShowFps)
         psFastCpuEnabled = intent.getBooleanExtra(EXTRA_PS_FAST_CPU_ENABLED, prefs.psFastCpuEnabled)
+        psLrLatchEnabled = intent.getBooleanExtra(EXTRA_PS_LR_LATCH_ENABLED, prefs.psLrLatchEnabled)
         psRendererMode = PsRendererLogic.normalizeRendererMode(
             intent.getStringExtra(EXTRA_PS_RENDERER_MODE) ?: prefs.psRendererMode,
         )
@@ -267,6 +270,7 @@ class EmulatorActivity : AppCompatActivity() {
             this.opacityPercent = prefs.touchOpacityPercent
             this.dpadMode = prefs.dpadMode
             this.scalePercent = prefs.touchScalePercent
+            this.lrLatchEnabled = (this@EmulatorActivity.console == EmulatorConsole.PS) && psLrLatchEnabled
             visibility = if (virtualPadVisible) View.VISIBLE else View.GONE
             onKeyStateChanged = { keyCode, isDown ->
                 sendEmulatorKeyEvent(keyCode, isDown, port = 0)
@@ -352,6 +356,61 @@ class EmulatorActivity : AppCompatActivity() {
         }
 
         setContentView(rootLayout)
+        setupVirtualControllerInsets(density)
+    }
+
+    private fun setupVirtualControllerInsets(density: Float) {
+        var insetLeft = 0f
+        var insetTop = 0f
+        var insetRight = 0f
+        var insetBottom = 0f
+
+        fun updateSafeInsets() {
+            virtualController.safeInsets = VirtualControllerSafeInsets(
+                left = insetLeft,
+                top = insetTop,
+                right = insetRight,
+                bottom = insetBottom,
+                topLeftReservedBottom = if (tvFpsOverlay?.visibility == View.VISIBLE) {
+                    (tvFpsOverlay?.bottom ?: 0).toFloat()
+                } else {
+                    0f
+                },
+                topRightReservedBottom = if (topControls.visibility == View.VISIBLE) {
+                    topControls.bottom.toFloat()
+                } else {
+                    0f
+                },
+            )
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(virtualController) { _, windowInsets ->
+            val cutout = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val gestures = windowInsets.getInsets(WindowInsetsCompat.Type.systemGestures())
+            insetLeft = maxOf(
+                if (cutout.left > 0) cutout.left + 8f * density else 0f,
+                if (gestures.left > 0) gestures.left + 4f * density else 0f,
+            )
+            insetTop = if (cutout.top > 0) cutout.top + 8f * density else 0f
+            insetRight = maxOf(
+                if (cutout.right > 0) cutout.right + 8f * density else 0f,
+                if (gestures.right > 0) gestures.right + 4f * density else 0f,
+            )
+            insetBottom = maxOf(
+                if (cutout.bottom > 0) cutout.bottom + 8f * density else 0f,
+                if (gestures.bottom > 0) gestures.bottom + 4f * density else 0f,
+            )
+            updateSafeInsets()
+            windowInsets
+        }
+
+        topControls.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateSafeInsets()
+        }
+        tvFpsOverlay?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateSafeInsets()
+        }
+        ViewCompat.requestApplyInsets(virtualController)
     }
 
     private fun setupMesen2View() {
@@ -812,6 +871,7 @@ class EmulatorActivity : AppCompatActivity() {
                         8 -> showTouchScaleDialog()
                         9 -> showOpacityDialog()
                         10 -> {
+                            virtualController.releaseAll()
                             DuckStationNative.nativeReset()
                             if (isPsPaused) {
                                 isPsPaused = false
@@ -821,6 +881,7 @@ class EmulatorActivity : AppCompatActivity() {
                             Toast.makeText(this, "リセットしました", Toast.LENGTH_SHORT).show()
                         }
                         11 -> {
+                            virtualController.releaseAll()
                             isExiting = true
                             runCatching { DuckStationNative.nativeStop() }
                             finish()
@@ -1187,6 +1248,7 @@ class EmulatorActivity : AppCompatActivity() {
                         return@setAdapter
                     }
                     if (DuckStationNative.nativeLoadState(path)) {
+                        virtualController.releaseAll()
                         Toast.makeText(this, "スロット $slot をロードしました", Toast.LENGTH_SHORT).show()
                     } else {
                         val err = DuckStationNative.nativeGetLastError().ifBlank { "読み込みに失敗しました" }
@@ -1430,6 +1492,7 @@ class EmulatorActivity : AppCompatActivity() {
         private const val EXTRA_MESEN_SHOW_FPS = "mesen_show_fps"
         private const val EXTRA_SFC_RUN_AHEAD_FRAMES = "sfc_run_ahead_frames"
         private const val EXTRA_PS_FAST_CPU_ENABLED = "ps_fast_cpu_enabled"
+        private const val EXTRA_PS_LR_LATCH_ENABLED = "ps_lr_latch_enabled"
         private const val EXTRA_PS_RENDERER_MODE = "ps_renderer_mode"
         private const val EXTRA_PS_RESOLUTION_SCALE = "ps_resolution_scale"
         private const val EXTRA_PS_SHOW_FPS = "ps_show_fps"
@@ -1449,6 +1512,7 @@ class EmulatorActivity : AppCompatActivity() {
             mesenShowFps: Boolean = true,
             sfcRunAheadFrames: Int = EmulatorPrefs.RUN_AHEAD_OFF,
             psFastCpuEnabled: Boolean = false,
+            psLrLatchEnabled: Boolean = EmulatorPrefs.DEFAULT_PS_LR_LATCH_ENABLED,
             psRendererMode: String = PsRendererLogic.RENDERER_HARDWARE,
             psResolutionScale: Int = PsRendererLogic.DEFAULT_RESOLUTION_SCALE,
             psShowFps: Boolean = true,
@@ -1468,6 +1532,7 @@ class EmulatorActivity : AppCompatActivity() {
                     EmulatorPrefs.normalizeSfcRunAheadFrames(sfcRunAheadFrames),
                 )
                 putExtra(EXTRA_PS_FAST_CPU_ENABLED, psFastCpuEnabled)
+                putExtra(EXTRA_PS_LR_LATCH_ENABLED, psLrLatchEnabled)
                 putExtra(EXTRA_PS_RENDERER_MODE, PsRendererLogic.normalizeRendererMode(psRendererMode))
                 putExtra(EXTRA_PS_RESOLUTION_SCALE, PsRendererLogic.normalizeResolutionScale(psResolutionScale))
                 putExtra(EXTRA_PS_SHOW_FPS, psShowFps)

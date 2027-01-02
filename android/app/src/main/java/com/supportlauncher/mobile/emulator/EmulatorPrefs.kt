@@ -192,6 +192,12 @@ class EmulatorPrefs internal constructor(
             prefs.edit().putBoolean(KEY_PS_FAST_CPU_ENABLED, value).commit()
         }
 
+    var psLrLatchEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PS_LR_LATCH_ENABLED, DEFAULT_PS_LR_LATCH_ENABLED)
+        set(value) {
+            prefs.edit().putBoolean(KEY_PS_LR_LATCH_ENABLED, value).commit()
+        }
+
     var psRendererMode: String
         get() = PsRendererLogic.normalizeRendererMode(prefs.getString(KEY_PS_RENDERER_MODE, PsRendererLogic.RENDERER_HARDWARE))
         set(value) {
@@ -301,6 +307,8 @@ class EmulatorPrefs internal constructor(
         private const val KEY_MESEN_SHOW_FPS = "mesen_show_fps"
         private const val KEY_SFC_RUN_AHEAD_FRAMES = "sfc_run_ahead_frames"
         private const val KEY_PS_FAST_CPU_ENABLED = "ps_fast_cpu_enabled"
+        private const val KEY_PS_LR_LATCH_ENABLED = "ps_lr_latch_enabled"
+        const val DEFAULT_PS_LR_LATCH_ENABLED = true
         private const val KEY_PS_RENDERER_MODE = "ps_renderer_mode"
         private const val KEY_PS_RESOLUTION_SCALE = "ps_resolution_scale"
         private const val KEY_PS_SHOW_FPS = "ps_show_fps"

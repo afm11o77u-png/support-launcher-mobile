@@ -873,6 +873,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.switchPsLrLatch.setOnCheckedChangeListener { _, isChecked ->
+            if (emulatorPrefs.psLrLatchEnabled != isChecked) {
+                emulatorPrefs.psLrLatchEnabled = isChecked
+            }
+        }
+
         binding.btnCopyPsCrashLog.setOnClickListener {
             val copyLog = PsCrashLogger.readLatestForCopy(filesDir)
             if (copyLog.isBlank()) {
@@ -1516,6 +1522,10 @@ class MainActivity : AppCompatActivity() {
         val psFastCpu = emulatorPrefs.psFastCpuEnabled
         if (binding.switchPsFastCpu.isChecked != psFastCpu) {
             binding.switchPsFastCpu.isChecked = psFastCpu
+        }
+        val psLrLatch = emulatorPrefs.psLrLatchEnabled
+        if (binding.switchPsLrLatch.isChecked != psLrLatch) {
+            binding.switchPsLrLatch.isChecked = psLrLatch
         }
         binding.tvPsCrashLog.text = PsCrashLogger.readLatestSummary(filesDir)
         if (!nasFieldsInitialized) {
@@ -2175,6 +2185,7 @@ class MainActivity : AppCompatActivity() {
                         mesenShowFps = emulatorPrefs.mesenShowFps,
                         sfcRunAheadFrames = emulatorPrefs.sfcRunAheadFrames,
                         psFastCpuEnabled = emulatorPrefs.psFastCpuEnabled,
+                        psLrLatchEnabled = emulatorPrefs.psLrLatchEnabled,
                         psRendererMode = emulatorPrefs.psRendererMode,
                         psResolutionScale = emulatorPrefs.psResolutionScale,
                         psShowFps = emulatorPrefs.psShowFps,

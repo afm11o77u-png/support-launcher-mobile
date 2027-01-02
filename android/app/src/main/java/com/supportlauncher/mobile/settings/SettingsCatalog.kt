@@ -28,7 +28,7 @@ enum class SettingsCategory(
     PS(
         id = "ps",
         title = EmulatorConsole.PS.displayName,
-        summary = "BIOS・CPU・描画・画質・FPS表示",
+        summary = "BIOS・CPU・操作・描画・画質・FPS表示",
         console = EmulatorConsole.PS,
     ),
     LOGS_AND_OTHER(
@@ -93,6 +93,9 @@ object SettingsCatalog {
 
         // PS (プレイステーション) - CPU
         SettingsItem("switchPsFastCpu", "CPU の高速化（試験）", SettingsCategory.PS, "CPU"),
+
+        // PS (プレイステーション) - 操作
+        SettingsItem("switchPsLrLatch", "L/R をタップで押しっぱなしにする", SettingsCategory.PS, "操作"),
 
         // PS (プレイステーション) - 描画・画質
         SettingsItem("rgPsRenderer", "描画方式（ハードウェア / ソフトウェア）", SettingsCategory.PS, "描画・画質"),

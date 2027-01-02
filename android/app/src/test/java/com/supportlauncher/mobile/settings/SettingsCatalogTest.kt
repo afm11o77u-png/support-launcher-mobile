@@ -44,6 +44,7 @@ class SettingsCatalogTest {
         // PS
         "btnImportPsBios",
         "switchPsFastCpu",
+        "switchPsLrLatch",
         "rgPsRenderer",
         "rgPsResolutionScale",
         "switchPsPgxp",

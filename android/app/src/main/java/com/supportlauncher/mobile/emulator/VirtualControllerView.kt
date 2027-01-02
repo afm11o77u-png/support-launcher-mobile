@@ -52,6 +52,25 @@ class VirtualControllerView @JvmOverloads constructor(
             }
         }
 
+    var lrLatchEnabled: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                if (!value) {
+                    releaseLatchedShoulderKeys()
+                }
+            }
+        }
+
+    var safeInsets: VirtualControllerSafeInsets = VirtualControllerSafeInsets()
+        set(value) {
+            if (field != value) {
+                field = value
+                updateButtonLayout()
+                invalidate()
+            }
+        }
+
     var onKeyStateChanged: ((keyCode: Int, isDown: Boolean) -> Unit)? = null
 
     private data class PadButton(
@@ -68,6 +87,7 @@ class VirtualControllerView @JvmOverloads constructor(
 
     private val activeKeys = mutableSetOf<Int>()
     private val dpadTracker = VirtualDpadTracker()
+    private val shoulderLatchState = VirtualShoulderLatchState()
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -95,6 +115,7 @@ class VirtualControllerView @JvmOverloads constructor(
             density = density,
             console = console,
             scalePercent = scalePercent,
+            safeInsets = safeInsets,
         ) ?: return
 
         dpadRadius = metrics.dpadRadius
@@ -159,24 +180,31 @@ class VirtualControllerView @JvmOverloads constructor(
                 ),
             )
 
-            // L1 / L2 / R1 / R2 shoulder buttons
-            val shoulderW = metrics.shoulderW
-            val shoulderH = metrics.shoulderH
-            val shoulderY = metrics.shoulderY
-            val l2Y = (shoulderY - shoulderH - 8f * density).coerceAtLeast(8f * density)
+            // L1 / L2 / R1 / R2 shoulder buttons placed at upper-left and upper-right
+            val psShoulderW = metrics.psShoulderW
+            val psShoulderH = metrics.psShoulderH
+            val psShoulderY = metrics.psShoulderY
+            val psLeftStartX = metrics.psLeftStartX
+            val psRightEndX = metrics.psRightEndX
+            val psGap = metrics.psShoulderGap
             buttons.add(
                 PadButton(
-                    keyCode = KeyEvent.KEYCODE_BUTTON_L2,
-                    label = "L2",
-                    rect = RectF(padMargin, l2Y, padMargin + shoulderW, l2Y + shoulderH),
+                    keyCode = KeyEvent.KEYCODE_BUTTON_L1,
+                    label = "L1",
+                    rect = RectF(psLeftStartX, psShoulderY, psLeftStartX + psShoulderW, psShoulderY + psShoulderH),
                     isCircle = false,
                 ),
             )
             buttons.add(
                 PadButton(
-                    keyCode = KeyEvent.KEYCODE_BUTTON_L1,
-                    label = "L1",
-                    rect = RectF(padMargin, shoulderY, padMargin + shoulderW, shoulderY + shoulderH),
+                    keyCode = KeyEvent.KEYCODE_BUTTON_L2,
+                    label = "L2",
+                    rect = RectF(
+                        psLeftStartX + psShoulderW + psGap,
+                        psShoulderY,
+                        psLeftStartX + 2f * psShoulderW + psGap,
+                        psShoulderY + psShoulderH,
+                    ),
                     isCircle = false,
                 ),
             )
@@ -184,7 +212,12 @@ class VirtualControllerView @JvmOverloads constructor(
                 PadButton(
                     keyCode = KeyEvent.KEYCODE_BUTTON_R2,
                     label = "R2",
-                    rect = RectF(w - padMargin - shoulderW, l2Y, w - padMargin, l2Y + shoulderH),
+                    rect = RectF(
+                        psRightEndX - 2f * psShoulderW - psGap,
+                        psShoulderY,
+                        psRightEndX - psShoulderW - psGap,
+                        psShoulderY + psShoulderH,
+                    ),
                     isCircle = false,
                 ),
             )
@@ -192,7 +225,7 @@ class VirtualControllerView @JvmOverloads constructor(
                 PadButton(
                     keyCode = KeyEvent.KEYCODE_BUTTON_R1,
                     label = "R1",
-                    rect = RectF(w - padMargin - shoulderW, shoulderY, w - padMargin, shoulderY + shoulderH),
+                    rect = RectF(psRightEndX - psShoulderW, psShoulderY, psRightEndX, psShoulderY + psShoulderH),
                     isCircle = false,
                 ),
             )
@@ -305,16 +338,25 @@ class VirtualControllerView @JvmOverloads constructor(
 
         // Draw action & system buttons
         for (btn in buttons) {
+            val latched = lrLatchEnabled && shoulderLatchState.isLatched(btn.keyCode)
             val pressed = btn.keyCode in activeKeys
             val r = Color.red(btn.accentColor)
             val g = Color.green(btn.accentColor)
             val b = Color.blue(btn.accentColor)
-            fillPaint.color = if (pressed) {
-                Color.argb(activeFillAlpha, r, g, b)
+            if (latched) {
+                val latchedFillAlpha = (235 * alphaFactor).toInt().coerceIn(90, 255)
+                fillPaint.color = Color.argb(latchedFillAlpha, 56, 224, 176)
+                strokePaint.color = Color.argb(255, 225, 255, 245)
+                strokePaint.strokeWidth = 5f
             } else {
-                Color.argb(baseFillAlpha, 26, 36, 33)
+                fillPaint.color = if (pressed) {
+                    Color.argb(activeFillAlpha, r, g, b)
+                } else {
+                    Color.argb(baseFillAlpha, 26, 36, 33)
+                }
+                strokePaint.color = Color.argb(strokeAlpha, r, g, b)
+                strokePaint.strokeWidth = 3f
             }
-            strokePaint.color = Color.argb(strokeAlpha, r, g, b)
 
             if (btn.isCircle) {
                 val br = btn.rect.width() * 0.5f
@@ -326,7 +368,7 @@ class VirtualControllerView @JvmOverloads constructor(
                 canvas.drawRoundRect(btn.rect, corner, corner, strokePaint)
             }
 
-            textPaint.color = Color.argb(strokeAlpha, 240, 248, 245)
+            textPaint.color = if (latched) Color.argb(255, 255, 255, 255) else Color.argb(strokeAlpha, 240, 248, 245)
             textPaint.textSize = if (btn.label.length > 2) btn.rect.height() * 0.44f else btn.rect.height() * 0.42f
             val fm = textPaint.fontMetrics
             val textY = btn.rect.centerY() - (fm.ascent + fm.descent) * 0.5f
@@ -363,7 +405,7 @@ class VirtualControllerView @JvmOverloads constructor(
             else -> -2
         }
 
-        val nextKeys = mutableSetOf<Int>()
+        val touchedButtons = mutableSetOf<Int>()
         val dpadPointers = mutableListOf<VirtualDpadTracker.PointerPoint>()
         if (upIndex != -1) {
             for (i in 0 until event.pointerCount) {
@@ -377,8 +419,20 @@ class VirtualControllerView @JvmOverloads constructor(
                         dy = y - dpadCenter[1],
                     ),
                 )
-                collectButtonKeysForPoint(x, y, nextKeys)
+                collectButtonKeysForPoint(x, y, touchedButtons)
             }
+        }
+
+        val nextKeys = mutableSetOf<Int>()
+        if (lrLatchEnabled) {
+            val touchedShoulders = touchedButtons.filter { it in VirtualShoulderLatchState.SHOULDER_KEY_CODES }.toSet()
+            val nonShoulderButtons = touchedButtons - VirtualShoulderLatchState.SHOULDER_KEY_CODES
+            val latchedShoulders = shoulderLatchState.update(touchedShoulders, latchEnabled = true)
+            nextKeys.addAll(nonShoulderButtons)
+            nextKeys.addAll(latchedShoulders)
+        } else {
+            shoulderLatchState.clear()
+            nextKeys.addAll(touchedButtons)
         }
 
         nextKeys.addAll(dpadTracker.resolveKeys(dpadPointers, dpadRadius, dpadMode))
@@ -426,13 +480,72 @@ class VirtualControllerView @JvmOverloads constructor(
         invalidate()
     }
 
+    private fun releaseLatchedShoulderKeys() {
+        val latched = VirtualShoulderLatchState.SHOULDER_KEY_CODES.filter { shoulderLatchState.isLatched(it) }
+        shoulderLatchState.clear()
+        val toRelease = latched.filter { it in activeKeys }
+        if (toRelease.isEmpty()) {
+            invalidate()
+            return
+        }
+        activeKeys.removeAll(toRelease.toSet())
+        for (key in toRelease) onKeyStateChanged?.invoke(key, false)
+        invalidate()
+    }
+
     fun releaseAll() {
         dpadTracker.clear()
+        shoulderLatchState.clear()
         if (activeKeys.isEmpty()) return
         val copy = activeKeys.toList()
         activeKeys.clear()
         for (key in copy) onKeyStateChanged?.invoke(key, false)
         invalidate()
+    }
+}
+
+/**
+ * Manages tap-to-latch state for shoulder buttons (L1, L2, R1, R2).
+ * When enabled, each new touch on a shoulder button toggles its latched state;
+ * when disabled, shoulder buttons behave as standard momentary holds.
+ */
+class VirtualShoulderLatchState {
+    private val latchedKeys = mutableSetOf<Int>()
+    private val previousTouchedKeys = mutableSetOf<Int>()
+
+    fun update(touchedShoulderKeys: Set<Int>, latchEnabled: Boolean): Set<Int> {
+        if (!latchEnabled) {
+            latchedKeys.clear()
+            previousTouchedKeys.clear()
+            return touchedShoulderKeys
+        }
+        val newlyTouched = touchedShoulderKeys - previousTouchedKeys
+        for (key in newlyTouched) {
+            if (key in latchedKeys) {
+                latchedKeys.remove(key)
+            } else {
+                latchedKeys.add(key)
+            }
+        }
+        previousTouchedKeys.clear()
+        previousTouchedKeys.addAll(touchedShoulderKeys)
+        return latchedKeys.toSet()
+    }
+
+    fun isLatched(keyCode: Int): Boolean = keyCode in latchedKeys
+
+    fun clear() {
+        latchedKeys.clear()
+        previousTouchedKeys.clear()
+    }
+
+    companion object {
+        val SHOULDER_KEY_CODES = setOf(
+            KeyEvent.KEYCODE_BUTTON_L1,
+            KeyEvent.KEYCODE_BUTTON_L2,
+            KeyEvent.KEYCODE_BUTTON_R1,
+            KeyEvent.KEYCODE_BUTTON_R2,
+        )
     }
 }
 
@@ -525,6 +638,15 @@ class VirtualDpadTracker {
     }
 }
 
+data class VirtualControllerSafeInsets(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 0f,
+    val bottom: Float = 0f,
+    val topLeftReservedBottom: Float = 0f,
+    val topRightReservedBottom: Float = 0f,
+)
+
 data class VirtualControllerMetrics(
     val effectiveScale: Float,
     val dpadCenterX: Float,
@@ -538,6 +660,12 @@ data class VirtualControllerMetrics(
     val shoulderW: Float,
     val shoulderH: Float,
     val shoulderY: Float,
+    val psShoulderW: Float,
+    val psShoulderH: Float,
+    val psShoulderY: Float,
+    val psLeftStartX: Float,
+    val psRightEndX: Float,
+    val psShoulderGap: Float,
     val pillW: Float,
     val pillH: Float,
     val pillGap: Float,
@@ -551,6 +679,7 @@ object VirtualControllerLayoutCalculator {
         density: Float,
         console: EmulatorConsole,
         scalePercent: Int,
+        safeInsets: VirtualControllerSafeInsets = VirtualControllerSafeInsets(),
     ): VirtualControllerMetrics? {
         if (width <= 0f || height <= 0f || density <= 0f) return null
 
@@ -605,6 +734,23 @@ object VirtualControllerLayoutCalculator {
         val shoulderH = btnRadius * 1.05f
         val shoulderY = (dpadCenterY - dpadRadius - shoulderH - 18f * density).coerceAtLeast(12f * density)
 
+        // PS shoulder buttons (L1/L2/R1/R2) are placed near the top-left and top-right,
+        // inset from curved edges, display cutouts, system gesture areas, and top bar overlays.
+        val minEdgeInset = 20f * density
+        val psLeftStartX = maxOf(minEdgeInset, safeInsets.left)
+        val psRightEndX = (width - maxOf(minEdgeInset, safeInsets.right)).coerceAtLeast(psLeftStartX + 48f * density)
+        val psShoulderGap = 8f * density * effectiveScale
+        val maxPairSpan = ((psRightEndX - psLeftStartX - psShoulderGap * 3f) * 0.25f).coerceAtLeast(24f * density)
+        val psShoulderW = min(shoulderW, maxPairSpan)
+        val psShoulderH = shoulderH
+        val minTop = maxOf(16f * density, safeInsets.top)
+        val reservedTop = maxOf(safeInsets.topLeftReservedBottom, safeInsets.topRightReservedBottom)
+        val psShoulderYCandidate = maxOf(minTop, if (reservedTop > 0f) reservedTop + 8f * density else 0f)
+        val dpadTop = dpadCenterY - dpadRadius
+        val faceTop = rightCenterY - btnRadius * 2.4f
+        val maxShoulderBottom = min(dpadTop, faceTop) - 8f * density
+        val psShoulderY = psShoulderYCandidate.coerceAtMost((maxShoulderBottom - psShoulderH).coerceAtLeast(minTop))
+
         val rawPillW = 58f * density * effectiveScale
         val pillH = 26f * density * effectiveScale
         val pillGap = 14f * density * effectiveScale
@@ -623,6 +769,12 @@ object VirtualControllerLayoutCalculator {
             shoulderW = shoulderW,
             shoulderH = shoulderH,
             shoulderY = shoulderY,
+            psShoulderW = psShoulderW,
+            psShoulderH = psShoulderH,
+            psShoulderY = psShoulderY,
+            psLeftStartX = psLeftStartX,
+            psRightEndX = psRightEndX,
+            psShoulderGap = psShoulderGap,
             pillW = pillW,
             pillH = pillH,
             pillGap = pillGap,
