@@ -114,7 +114,7 @@ class SettingsCatalogTest {
         val psSections = SettingsCatalog.itemsFor(SettingsCategory.PS)
             .map { it.sectionTitle }
             .toSet()
-        assertEquals(setOf("BIOS・ROM", "CPU", "描画・画質"), psSections)
+        assertEquals(setOf("BIOS・ROM", "CPU", "操作", "描画・画質"), psSections)
     }
 
     @Test
